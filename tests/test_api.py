@@ -29,6 +29,24 @@ class InventoryModelStub:
         ], "unresolved": []}
 
 
+class SupplementModelStub(InventoryModelStub):
+    def generate(self, ingredients, excluded):
+        def recipe(name, codes):
+            return {
+                "name": name, "kind": "dish", "minutes": 10,
+                "instructions": ["烹调至熟。"],
+                "ingredients": [{"code": code, "amount_hint": "三人份"} for code in codes],
+            }
+        return {"recipes": [
+            recipe("牛肉炒蛋", ["beef", "egg"]),
+            recipe("番茄炒蛋新", ["tomato", "egg"]),
+            recipe("生菜蒜香", ["lettuce", "garlic"]),
+        ]}
+
+    def suggest_supplements(self, current, options):
+        return {"ingredients": [{"code": "beef", "amount_hint": "250克"}]}
+
+
 class MenuAPITest(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -40,6 +58,7 @@ class MenuAPITest(unittest.TestCase):
             schema = Path(__file__).resolve().parents[1] / "outputs" / "001_init.sql"
             conn.executescript(schema.read_text())
             conn.executescript((schema.parents[1] / "migrations" / "0002_archive_ingredient.sql").read_text())
+            conn.executescript((schema.parents[1] / "migrations" / "0003_menu_supplements.sql").read_text())
         seed(self.database)
         seed(self.database)
         self.client = self.enterContext(TestClient(create_app(self.database, lambda: self.day,
@@ -117,6 +136,36 @@ class MenuAPITest(unittest.TestCase):
         self.assertEqual(wrong_day["error"]["code"], "MENU_DATE_CHANGED")
         self.assertEqual(self.event_count("cooking_event"), 1)
         self.assertEqual(self.event_count("inventory_event"), count + len(remaining))
+
+    def test_confirm_cooked_adds_supplement_to_inventory(self):
+        self.stock("番茄很多，生菜充足")
+        with sqlite3.connect(self.database) as conn:
+            beef_id = conn.execute("SELECT id FROM ingredient WHERE code='beef'").fetchone()[0]
+            conn.execute("INSERT INTO archived_ingredient(ingredient_id) VALUES (?)", (beef_id,))
+        client = self.enterContext(TestClient(create_app(
+            self.database, lambda: self.day, recipe_generator=SupplementModelStub(), require_model=True
+        )))
+        menu = client.post(self.menu + "/generate", json={}, headers={
+            "X-Menu-Date": "2026-11-16", "Idempotency-Key": str(uuid4()),
+        }).json()
+        supplement = menu["supplemental_ingredients"][0]
+        dish = menu["dishes"][0]
+        tracked = [item["ingredient_id"] for item in dish["ingredients"]
+                   if item["stock_policy"] == "tracked"]
+        body = {
+            "revision": menu["revision"], "stock_version": menu["current_stock_version"],
+            "cooked_slots": [dish["slot"]],
+            "remaining": [{"ingredient_id": ingredient_id, "outcome": "empty"}
+                          for ingredient_id in tracked]
+                         + [{"ingredient_id": supplement["ingredient_id"], "outcome": "enough"}],
+        }
+        response = client.post(self.menu + "/confirm-cooked", json=body, headers={
+            "X-Menu-Date": "2026-11-16", "Idempotency-Key": str(uuid4()),
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        inventory = client.get(self.base + "/inventory").json()
+        beef = next(item for item in inventory["items"] if item["ingredient"]["code"] == "beef")
+        self.assertEqual(beef["state"], "enough")
 
     def test_intake_creates_new_ingredient_only_on_confirmation(self):
         preview = self.client.post(self.base + "/inventory/parse", json={

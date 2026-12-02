@@ -5,6 +5,7 @@ let inventory;
 let menu;
 let historyCursor;
 let busy = false;
+let menuRefreshTimer;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -81,6 +82,8 @@ const recipeAIReasons = {
   connection_failed: "后台无法连接菜谱模型，请检查模型服务和网络。",
   invalid_response: "菜谱模型返回的结果格式有误，请重试。",
   invalid_candidates: "模型返回的菜谱未通过用料或格式校验，请重试。",
+  invalid_supplements: "模型返回的补充食材格式有误，请重试。",
+  supplement_unavailable: "当前库存较少，但没有可用的补充食材建议，请先登记可购买的食材。",
 };
 
 async function run(action, trigger) {
@@ -264,7 +267,7 @@ function renderStockCards() {
       get("preview").replaceChildren();
       renderInventory();
       notice("食材已删除。");
-      await refreshMenu();
+      scheduleMenuRefresh();
     }, "delete-action");
     deleteButton.setAttribute("aria-label", `删除${item.ingredient.name}`);
     deleteButton.title = `删除${item.ingredient.name}`;
@@ -375,6 +378,18 @@ async function refreshMenu() {
   renderMenu();
 }
 
+function scheduleMenuRefresh() {
+  clearTimeout(menuRefreshTimer);
+  menuRefreshTimer = setTimeout(async () => {
+    menuRefreshTimer = undefined;
+    try {
+      await refreshMenu();
+    } catch (error) {
+      notice(errors[error.message] || "菜单刷新失败，请稍后重试。", true);
+    }
+  }, 300);
+}
+
 function revision() {
   return { revision: menu.revision, stock_version: menu.current_stock_version };
 }
@@ -439,6 +454,14 @@ function renderMenu() {
     return;
   }
 
+  if (menu.supplemental_ingredients?.length) {
+    const panel = element("div", undefined, "panel");
+    panel.append(element("h3", "建议补充食材"), element(
+      "p", menu.supplemental_ingredients.map((item) => `${item.name} ${item.amount_hint}`).join("、"), "muted",
+    ));
+    target.append(panel);
+  }
+
   const dishes = element("div", undefined, "dishes");
   for (const dish of menu.dishes) dishes.append(dishCard(dish));
   target.append(dishes);
@@ -483,10 +506,16 @@ function renderCooking() {
 
   function update() {
     const tracked = new Map();
+    const supplementIds = new Set((menu.supplemental_ingredients || []).map((item) => item.ingredient_id));
     for (const [dish, check] of checks) {
       if (!check.checked) continue;
       for (const item of dish.ingredients) {
         if (item.stock_policy === "tracked") tracked.set(item.ingredient_id, item.name);
+      }
+    }
+    if (checks.some(([, check]) => check.checked)) {
+      for (const item of menu.supplemental_ingredients || []) {
+        tracked.set(item.ingredient_id, item.name);
       }
     }
     for (const id of editors.keys()) {
@@ -498,7 +527,8 @@ function renderCooking() {
       if (!editors.has(id)) {
         const row = element("fieldset");
         row.append(element("legend", name));
-        const status = select({ unchanged: "保留当前记录", low: "还剩一些", empty: "用完了" }, "unchanged");
+        const initial = supplementIds.has(id) ? "enough" : "unchanged";
+        const status = select({ unchanged: "保留当前记录", enough: "充足", low: "还剩一些", empty: "用完了" }, initial);
         const note = textInput();
         const label = field("剩余备注", note);
         label.hidden = true;

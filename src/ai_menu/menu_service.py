@@ -10,7 +10,7 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from .inventory_service import InventoryError, InventoryService, encode
-from .recipe_ai import RecipeAIError, validate_candidates
+from .recipe_ai import RecipeAIError, validate_candidates, validate_supplements
 from .recommender import Recipe, Requirement, Stock, recommend
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -39,9 +39,15 @@ class MenuService(InventoryService):
         if row is None:
             return dict(menu_date=day, status="not_generated", revision=None,
                         stock_version=None, current_stock_version=version,
-                        stale=False, generated_at=None, dishes=[], diagnostics=None)
+                        stale=False, generated_at=None, dishes=[],
+                        supplemental_ingredients=[], diagnostics=None)
         menu = dict(row)
+        supplements = []
+        supplements = [dict(row) for row in conn.execute(
+            "SELECT ingredient_id,code,name,amount_hint FROM daily_menu_supplement "
+            "WHERE menu_date=? ORDER BY position", (day,))]
         menu.update(current_stock_version=version, dishes=self._dishes(conn, day),
+                    supplemental_ingredients=supplements,
                     stale=row["status"] != "cooked" and row["stock_version"] != version,
                     diagnostics=json.loads(row["diagnostics"]) if row["diagnostics"] else None)
         return menu
@@ -84,7 +90,7 @@ class MenuService(InventoryService):
                                         instructions=json.loads(row["instructions"]), ingredients=ingredients)
         return catalog, snapshots
 
-    def _recommend(self, conn, day, menu, action, payload, generated=None):
+    def _recommend(self, conn, day, menu, action, payload, generated=None, supplements=()):
         generated_ids = []
         allowed = None
         if generated is not None:
@@ -93,6 +99,7 @@ class MenuService(InventoryService):
         catalog, snapshots = self._catalog(conn, allowed)
         stock = {item["ingredient"]["code"]: Stock(item["state"], item["prioritize"])
                  for item in self._snapshot(conn)["items"] if item["state"] is not None}
+        stock.update({item["code"]: Stock("enough") for item in supplements})
         since = (date.fromisoformat(day) - timedelta(days=7)).isoformat()
         recent_rows = conn.execute("""
             SELECT mi.recipe_id, json_extract(mi.snapshot, '$.name') FROM cooking_event ce
@@ -123,6 +130,12 @@ class MenuService(InventoryService):
                 diagnostics=excluded.diagnostics, generated_at=excluded.generated_at
         """, (day, self._version(conn), "ready" if selection else "insufficient", diagnostics))
         conn.execute("DELETE FROM daily_menu_item WHERE menu_date=?", (day,))
+        conn.execute("DELETE FROM daily_menu_supplement WHERE menu_date=?", (day,))
+        conn.executemany("""
+            INSERT INTO daily_menu_supplement(menu_date,ingredient_id,code,name,amount_hint,position)
+            VALUES (?,?,?,?,?,?)
+        """, ((day, item["ingredient_id"], item["code"], item["name"], item["amount_hint"], position)
+               for position, item in enumerate(supplements, 1)))
         if selection:
             conn.executemany("""
                 INSERT INTO daily_menu_item(menu_date,slot,recipe_id,snapshot) VALUES (?,?,?,?)
@@ -187,12 +200,18 @@ class MenuService(InventoryService):
         day = menu["menu_date"]
         slots = sorted(payload["cooked_slots"])
         remaining = {row["ingredient_id"]: row for row in payload["remaining"]}
+        supplemental_ids = {
+            item["ingredient_id"] for item in menu.get("supplemental_ingredients", [])
+        }
         involved = {item["ingredient_id"] for dish in menu["dishes"] if dish["slot"] in slots
                     for item in dish["ingredients"] if item["stock_policy"] == "tracked"}
+        if slots:
+            involved.update(supplemental_ids)
         if set(remaining) != involved or len(remaining) != len(payload["remaining"]):
             raise InventoryError("INVALID_INPUT", field="remaining", required_ids=sorted(involved))
 
         changes = []
+        restored = False
         for ingredient_id, row in remaining.items():
             if row["outcome"] == "unchanged":
                 continue
@@ -203,6 +222,10 @@ class MenuService(InventoryService):
             low = row["outcome"] == "low"
             after = dict(state=row["outcome"], note=row.get("note") if low else None,
                          prioritize=bool(low and before and before["prioritize"]))
+            if ingredient_id in supplemental_ids and row["outcome"] in ("enough", "low"):
+                restored = bool(conn.execute(
+                    "DELETE FROM archived_ingredient WHERE ingredient_id=?", (ingredient_id,)
+                ).rowcount) or restored
             if before == after:
                 continue
             conn.execute("""
@@ -212,7 +235,7 @@ class MenuService(InventoryService):
             """, (ingredient_id, after["state"], after["note"], after["prioritize"]))
             changes.append((ingredient_id, before, after))
 
-        if changes:
+        if changes or restored:
             conn.execute("UPDATE household_state SET stock_version=stock_version+1 WHERE id=1")
         conn.execute("UPDATE daily_menu SET status='cooked',revision=revision+1 WHERE menu_date=?", (day,))
         confirmed = conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')").fetchone()[0]
@@ -264,6 +287,7 @@ class MenuService(InventoryService):
         digest = sha256(encode(dict(day=day, payload=payload)).encode()).digest()
         args = (action, day, request_key, payload, operation, digest)
         generated = None
+        supplements = []
         basis_version = None
         if callable(getattr(self.generator, "generate", None)) and action in ("generate", "replace"):
             with self.transaction() as conn:
@@ -274,15 +298,57 @@ class MenuService(InventoryService):
                     ingredients = [dict(row) for row in conn.execute("""
                         SELECT i.code,i.name,i.food_group,i.stock_policy,s.state
                         FROM ingredient i LEFT JOIN inventory s ON s.ingredient_id=i.id
-                        WHERE i.stock_policy!='tracked' OR s.state='enough'
+                        WHERE NOT EXISTS (SELECT 1 FROM archived_ingredient ar WHERE ar.ingredient_id=i.id)
+                          AND (i.stock_policy!='tracked' OR s.state='enough')
+                        ORDER BY i.id
+                    """)]
+                    current = [dict(row) for row in conn.execute("""
+                        SELECT i.code,i.name,i.food_group,i.stock_policy,s.state
+                        FROM ingredient i JOIN inventory s ON s.ingredient_id=i.id
+                        WHERE NOT EXISTS (SELECT 1 FROM archived_ingredient ar WHERE ar.ingredient_id=i.id)
+                          AND i.stock_policy='tracked' AND s.state IN ('enough','low')
+                        ORDER BY i.id
+                    """)]
+                    current_count = conn.execute("""
+                        SELECT count(*) FROM ingredient i JOIN inventory s ON s.ingredient_id=i.id
+                        WHERE NOT EXISTS (SELECT 1 FROM archived_ingredient ar WHERE ar.ingredient_id=i.id)
+                          AND i.stock_policy='tracked' AND s.state IN ('enough','low')
+                    """).fetchone()[0]
+                    options = [dict(row) for row in conn.execute("""
+                        SELECT i.id,i.code,i.name,i.stock_policy
+                        FROM ingredient i
+                        WHERE i.stock_policy='tracked'
                         ORDER BY i.id
                     """)]
                     excluded = [dish["name"] for dish in menu["dishes"]] if action == "replace" else []
                     basis_version = menu["current_stock_version"]
             if basis_version is not None:
                 try:
+                    if current_count <= 3:
+                        current_codes = [item["code"] for item in current]
+                        supplement_options = [item for item in options if item["code"] not in current_codes]
+                        suggest = getattr(self.generator, "suggest_supplements", None)
+                        if not supplement_options or not callable(suggest):
+                            raise RecipeAIError(
+                                "No supplement ingredient is available", reason="supplement_unavailable"
+                            )
+                        supplement_data = suggest(current, supplement_options)
+                        supplements = validate_supplements(
+                            supplement_data, supplement_options, current_codes
+                        )
+                        logging.getLogger("uvicorn.error").info(
+                            "AI supplement validation: candidates=%s valid=%s",
+                            len(supplement_options), len(supplements),
+                        )
+                        if not supplements:
+                            raise RecipeAIError(
+                                "No valid supplement ingredient was returned", reason="supplement_unavailable"
+                            )
                     codes = {item["code"] for item in ingredients}
-                    generated = validate_candidates(self.generator.generate(ingredients, excluded), codes, excluded)
+                    generated = validate_candidates(
+                        self.generator.generate(ingredients + supplements, excluded),
+                        codes | {item["code"] for item in supplements}, excluded,
+                    )
                 except RecipeAIError as error:
                     raise self._recipe_error(action, error.reason, error.upstream_status) from error
 
@@ -303,7 +369,7 @@ class MenuService(InventoryService):
             else:
                 if self.require_model and generated is None:
                     raise self._recipe_error(action, "not_configured")
-                result = self._recommend(conn, day, menu, action, payload, generated)
+                result = self._recommend(conn, day, menu, action, payload, generated, supplements)
             conn.execute("""
                 INSERT INTO write_request(request_key,operation,payload_hash,http_status,response_json)
                 VALUES (?,?,?,200,?)
