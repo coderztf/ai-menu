@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 import json
+import logging
 import os
 from pathlib import Path
 from .paths import DEFAULT_AI_CONFIG
@@ -11,6 +12,19 @@ import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+
+
+MODEL_RESPONSE_LOG_LIMIT = 8 * 1024
+
+
+def log_model_response(operation, content):
+    """Log a bounded model response without logging the request or API key."""
+    text = content if isinstance(content, str) else repr(content)
+    if len(text) > MODEL_RESPONSE_LOG_LIMIT:
+        text = text[:MODEL_RESPONSE_LOG_LIMIT] + "...[truncated]"
+    logging.getLogger("uvicorn.error").info(
+        "AI model response: operation=%s content=%s", operation, text
+    )
 
 
 class RecipeAIError(RuntimeError):
@@ -70,7 +84,20 @@ class ChatRecipeGenerator:
         )
         return self.complete(
             instructions, {"ingredients": ingredients, "exclude": excluded_names},
-            timeout=None,
+            timeout=None, operation="generate",
+        )
+
+    def suggest_supplements(self, current, options):
+        instructions = (
+            "你负责为三人家庭菜单建议补充食材。只从候选清单中选择至少一种、最多两种不同的、"
+            "当前未备齐的受限食材；不要选择当前食材、常备食材或清单外食材。"
+            "只要候选清单非空就必须至少选择一种。只返回 JSON 对象，格式为 "
+            '{"ingredients":[{"code":"候选清单中的代码","amount_hint":"三人份用量"}]}。'
+            "如果不需要补充则返回空数组。"
+        )
+        return self.complete(
+            instructions, {"current": current, "options": options},
+            timeout=None, operation="supplement",
         )
 
     def parse_inventory(self, text, known_names):
@@ -83,10 +110,10 @@ class ChatRecipeGenerator:
             '一些、一点、明确只剩少量为 low，没有或用完为 empty。'
             '备注保留明确数量和单位，优先使用必须由用户明示。'
             'empty 的备注必须是 null，prioritize 必须是 false。保留重复项，勿猜测或添加食材。',
-            {"text": text, "known_names": known_names},
+            {"text": text, "known_names": known_names}, operation="inventory",
         )
 
-    def complete(self, instructions, data, *, timeout=35, json_mode=False):
+    def complete(self, instructions, data, *, timeout=35, json_mode=False, operation="unknown"):
         payload = {
             "model": self.model,
             "messages": [
@@ -104,6 +131,7 @@ class ChatRecipeGenerator:
             with urlopen(request, timeout=timeout) as response:
                 data = json.loads(response.read(512_001))
             content = data["choices"][0]["message"]["content"]
+            log_model_response(operation, content)
             content = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", content, flags=re.I)
             return json.loads(content)
         except HTTPError as error:
@@ -164,3 +192,28 @@ def validate_candidates(data, available_codes, excluded_names):
     if data["recipes"] and not valid:
         raise RecipeAIError("No generated recipe passed validation", reason="invalid_candidates")
     return valid
+
+
+def validate_supplements(data, options, current_codes, *, limit=2):
+    """Return valid, unique supplement rows from a model response."""
+    if not isinstance(data, dict) or not isinstance(data.get("ingredients"), list):
+        raise RecipeAIError("Missing supplement list", reason="invalid_supplements")
+    allowed = {row["code"]: row for row in options
+               if isinstance(row, dict) and row.get("stock_policy") == "tracked"}
+    current = set(current_codes)
+    result = []
+    seen = set()
+    for item in data["ingredients"]:
+        if not isinstance(item, dict):
+            continue
+        code, amount = item.get("code"), item.get("amount_hint")
+        if (code not in allowed or code in current or code in seen
+                or not isinstance(amount, str) or not amount.strip() or len(amount) > 80):
+            continue
+        row = allowed[code]
+        result.append({"ingredient_id": row["id"], "code": code, "name": row["name"],
+                       "amount_hint": amount.strip()})
+        seen.add(code)
+        if len(result) == limit:
+            break
+    return result

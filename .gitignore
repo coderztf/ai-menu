@@ -19,3 +19,6 @@ ai-config.yaml
 .server.pid
 *.bak
 logs/
+
+# macOS Finder metadata
+.DS_Store

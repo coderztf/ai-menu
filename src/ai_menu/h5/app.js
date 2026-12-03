@@ -5,6 +5,7 @@ let inventory;
 let menu;
 let historyCursor;
 let busy = false;
+let menuRefreshTimer;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -81,6 +82,8 @@ const recipeAIReasons = {
   connection_failed: "后台无法连接菜谱模型，请检查模型服务和网络。",
   invalid_response: "菜谱模型返回的结果格式有误，请重试。",
   invalid_candidates: "模型返回的菜谱未通过用料或格式校验，请重试。",
+  invalid_supplements: "模型返回的补充食材格式有误，请重试。",
+  supplement_unavailable: "当前库存较少，但没有可用的补充食材建议，请先登记可购买的食材。",
 };
 
 async function run(action, trigger) {
@@ -264,7 +267,7 @@ function renderStockCards() {
       get("preview").replaceChildren();
       renderInventory();
       notice("食材已删除。");
-      await refreshMenu();
+      scheduleMenuRefresh();
     }, "delete-action");
     deleteButton.setAttribute("aria-label", `删除${item.ingredient.name}`);
     deleteButton.title = `删除${item.ingredient.name}`;
@@ -322,7 +325,7 @@ async function saveStock(stockVersion, items) {
 
 function renderPreview(preview) {
   const panel = element("div", undefined, "panel");
-  panel.append(element("h3", "确认库存变更"));
+  panel.append(element("h2", "确认库存变更"));
   const names = new Map(inventory.items.map((item) => [item.ingredient.id, item.ingredient.name]));
   const readers = preview.items.map((item) => {
     const row = element("fieldset");
@@ -375,6 +378,18 @@ async function refreshMenu() {
   renderMenu();
 }
 
+function scheduleMenuRefresh() {
+  clearTimeout(menuRefreshTimer);
+  menuRefreshTimer = setTimeout(async () => {
+    menuRefreshTimer = undefined;
+    try {
+      await refreshMenu();
+    } catch (error) {
+      notice(errors[error.message] || "菜单刷新失败，请稍后重试。", true);
+    }
+  }, 300);
+}
+
 function revision() {
   return { revision: menu.revision, stock_version: menu.current_stock_version };
 }
@@ -407,8 +422,10 @@ async function replace(scope, slot) {
 }
 
 function dishCard(dish) {
-  const card = element("article", undefined, "card");
-  card.append(element("h3", dish.name), element("p", `约 ${dish.minutes} 分钟`, "muted"));
+  const card = element("article", undefined, "dish-card");
+  const heading = element("div", undefined, "dish-heading");
+  heading.append(element("h2", dish.name), element("p", `约 ${dish.minutes} 分钟`, "dish-time"));
+  card.append(heading);
   const details = element("details");
   details.append(element("summary", "食材和做法"));
   const ingredients = element("ul");
@@ -418,19 +435,25 @@ function dishCard(dish) {
   details.append(ingredients, steps);
   if (dish.ingredients.length) card.append(ingredientStrip(dish.ingredients, 3));
   card.append(details);
-  if (menu.status === "ready") card.append(button("换这道", () => replace("one", dish.slot), "secondary"));
+  if (menu.status === "ready") {
+    const replaceDish = button("换这道", () => replace("one", dish.slot), "secondary");
+    replaceDish.setAttribute("aria-label", `换掉「${dish.name}」`);
+    card.append(replaceDish);
+  }
   return card;
 }
 
 function renderMenu() {
   const target = get("menu");
-  get("menu-date").textContent = menu.menu_date;
+  const date = get("menu-date");
+  date.textContent = menu.menu_date;
+  date.dateTime = menu.menu_date;
   target.replaceChildren();
   if (menu.status === "insufficient") {
     const names = new Map(inventory.items.map((item) => [item.ingredient.id, item.ingredient.name]));
     const missing = menu.diagnostics?.unavailable_ingredient_ids.map((id) => names.get(id)).filter(Boolean);
     const panel = element("div", undefined, "panel");
-    panel.append(element("h3", "当前库存凑不齐三道菜"),
+    panel.append(element("h2", "当前库存凑不齐三道菜"),
                  element("p", missing?.length ? "可补录：" + missing.join("、") : "更新库存后可重新生成。", "muted"));
     const link = element("a", "录入库存");
     link.href = "#stock";
@@ -439,23 +462,37 @@ function renderMenu() {
     return;
   }
 
+  const sheet = element("div", undefined, "menu-sheet app-frame");
+  if (menu.supplemental_ingredients?.length) {
+    const panel = element("div", undefined, "panel supplement-panel");
+    panel.append(element("h2", "建议补充食材"), element(
+      "p", menu.supplemental_ingredients.map((item) => `${item.name} ${item.amount_hint}`).join("、"), "muted",
+    ));
+    sheet.append(panel);
+  }
+
   const dishes = element("div", undefined, "dishes");
   for (const dish of menu.dishes) dishes.append(dishCard(dish));
-  target.append(dishes);
+  sheet.append(dishes);
+  target.append(sheet);
   if (menu.status === "cooked") {
-    target.append(element("p", "已确认今日做菜记录。", "panel"));
+    sheet.append(element("p", "已确认今日做菜记录。", "panel menu-actions"));
     return;
   }
-  const actions = element("div", undefined, "actions");
-  actions.append(button("换整套", () => replace("all"), "secondary"),
-                 button("记录做过的菜", renderCooking));
-  target.append(actions, element("div"));
+  const actions = element("div", undefined, "actions menu-actions");
+  const record = button("记录做过的菜", () => renderCooking(record));
+  record.setAttribute("aria-controls", "cooking-editor");
+  record.setAttribute("aria-expanded", "false");
+  actions.append(button("换整套", () => replace("all"), "secondary"), record);
+  const cooking = element("div");
+  cooking.id = "cooking-editor";
+  sheet.append(actions, cooking);
 }
 
-function renderCooking() {
-  const container = get("menu").lastElementChild;
+function renderCooking(trigger) {
+  const container = get("cooking-editor");
   const panel = element("div", undefined, "panel");
-  panel.append(element("h3", "选择实际做过的菜"));
+  panel.append(element("h2", "选择实际做过的菜"));
   const checks = menu.dishes.map((dish) => {
     const check = checkbox();
     panel.append(field(dish.name + " ", check));
@@ -483,22 +520,29 @@ function renderCooking() {
 
   function update() {
     const tracked = new Map();
+    const supplementIds = new Set((menu.supplemental_ingredients || []).map((item) => item.ingredient_id));
     for (const [dish, check] of checks) {
       if (!check.checked) continue;
       for (const item of dish.ingredients) {
         if (item.stock_policy === "tracked") tracked.set(item.ingredient_id, item.name);
       }
     }
+    if (checks.some(([, check]) => check.checked)) {
+      for (const item of menu.supplemental_ingredients || []) {
+        tracked.set(item.ingredient_id, item.name);
+      }
+    }
     for (const id of editors.keys()) {
       if (!tracked.has(id)) editors.delete(id);
     }
     remaining.replaceChildren();
-    if (tracked.size) remaining.append(element("h3", "确认食材剩余状态"));
+    if (tracked.size) remaining.append(element("h2", "确认食材剩余状态"));
     for (const [id, name] of tracked) {
       if (!editors.has(id)) {
         const row = element("fieldset");
         row.append(element("legend", name));
-        const status = select({ unchanged: "保留当前记录", low: "还剩一些", empty: "用完了" }, "unchanged");
+        const initial = supplementIds.has(id) ? "enough" : "unchanged";
+        const status = select({ unchanged: "保留当前记录", enough: "充足", low: "还剩一些", empty: "用完了" }, initial);
         const note = textInput();
         const label = field("剩余备注", note);
         label.hidden = true;
@@ -513,10 +557,17 @@ function renderCooking() {
   for (const [, check] of checks) check.addEventListener("change", update);
   update();
   const actions = element("div", undefined, "actions");
-  actions.append(save, button("取消", () => container.replaceChildren(), "secondary"));
+  actions.append(save, button("取消", () => {
+    container.replaceChildren();
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.focus();
+  }, "secondary"));
   panel.append(remaining, actions);
   container.replaceChildren(panel);
-  panel.scrollIntoView({ block: "nearest" });
+  trigger.setAttribute("aria-expanded", "true");
+  const firstCheck = checks[0]?.[1];
+  if (firstCheck) firstCheck.focus();
+  else panel.scrollIntoView({ block: "nearest" });
 }
 
 async function loadHistory(append = false) {
@@ -526,15 +577,23 @@ async function loadHistory(append = false) {
   if (!append && !history.items.length) target.append(element("p", "还没有做菜记录。", "muted"));
   for (const entry of history.items) {
     const row = element("article", undefined, "card history-entry");
-    row.append(element("h3", entry.cooking.menu_date),
-               element("p", entry.dishes.map((dish) => dish.name).join("、")));
+    const date = element("time", entry.cooking.menu_date);
+    date.dateTime = entry.cooking.menu_date;
+    const details = element("div", undefined, "history-details");
+    details.append(element("h2", entry.dishes.map((dish) => dish.name).join("、")));
     const ingredients = entry.dishes.flatMap((dish) => dish.ingredients);
-    if (ingredients.length) row.append(ingredientStrip(ingredients, 4));
+    if (ingredients.length) details.append(ingredientStrip(ingredients, 4));
+    row.append(date, details);
     target.append(row);
   }
   historyCursor = history.next_before;
   get("more-history").hidden = !historyCursor;
 }
+
+document.querySelector(".skip-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  get("main-content").focus();
+});
 
 function showView() {
   const destination = location.hash.slice(1);

@@ -79,7 +79,7 @@ class Replacement(MenuRevision):
 
 class Remaining(Input):
     ingredient_id: Positive
-    outcome: Literal["empty", "low", "unchanged"]
+    outcome: Literal["enough", "empty", "low", "unchanged"]
     note: Note | None = None
 
     @model_validator(mode="after")
@@ -152,6 +152,13 @@ class Dish(BaseModel):
     ingredients: list[DishIngredient]
 
 
+class SupplementalIngredient(BaseModel):
+    ingredient_id: int
+    code: str
+    name: str
+    amount_hint: str
+
+
 class Diagnostics(BaseModel):
     reason: Literal["no_feasible_menu"]
     unavailable_ingredient_ids: list[int]
@@ -166,6 +173,7 @@ class Menu(BaseModel):
     stale: bool
     generated_at: str | None
     dishes: list[Dish]
+    supplemental_ingredients: list[SupplementalIngredient] = Field(default_factory=list)
     diagnostics: Diagnostics | None
 
 
