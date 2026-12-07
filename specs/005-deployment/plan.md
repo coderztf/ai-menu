@@ -48,6 +48,6 @@ location ^~ /menu/ {
 }
 ```
 
-在目标服务器更新并启动应用后，执行 `sudo nginx -t && sudo systemctl reload nginx`，再访问域名下的 `/menu/`。前端部分写操作依赖浏览器安全上下文中的 `crypto.randomUUID()`，通过域名执行这些操作需使用 HTTPS。
+在目标服务器更新并启动应用后，执行 `sudo nginx -t && sudo systemctl reload nginx`，再访问域名下的 `/menu/`。前端写操作优先使用 `crypto.randomUUID()` 生成幂等键，普通 HTTP 下使用 `crypto.getRandomValues()` 生成 UUID v4。部署验收包含通过域名执行一次库存保存。
 
 本地验收覆盖入口跳转、静态资源、OpenAPI 路径和旧路径 404，shell 和 JavaScript 语法检查通过。全量测试 31 项中 30 项通过，补充食材入库存量确认测试在修改前后的版本均返回同样的 422。目标服务器待验收。

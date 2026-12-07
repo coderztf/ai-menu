@@ -22,6 +22,21 @@ function notice(text = "", error = false) {
   node.className = error ? "error" : "";
 }
 
+function createIdempotencyKey() {
+  const random = globalThis.crypto;
+  if (typeof random?.randomUUID === "function") return random.randomUUID();
+  if (typeof random?.getRandomValues !== "function") {
+    throw new Error("IDEMPOTENCY_KEY_UNAVAILABLE");
+  }
+
+  const bytes = random.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16),
+    hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
 async function api(path, body, day) {
   const headers = { Accept: "application/json" };
   const options = { headers };
@@ -32,7 +47,7 @@ async function api(path, body, day) {
     fingerprint = JSON.stringify([path, day, options.body]);
     headers["Content-Type"] = "application/json";
     if (path !== "/inventory/parse") {
-      if (!retries.has(fingerprint)) retries.set(fingerprint, crypto.randomUUID());
+      if (!retries.has(fingerprint)) retries.set(fingerprint, createIdempotencyKey());
       headers["Idempotency-Key"] = retries.get(fingerprint);
     }
     if (day) headers["X-Menu-Date"] = day;
@@ -49,6 +64,7 @@ async function api(path, body, day) {
 }
 
 const errors = {
+  IDEMPOTENCY_KEY_UNAVAILABLE: "当前浏览器无法生成保存请求编号，请更新浏览器后重试。",
   IMAGE_AI_BUSY: "正在生成另一张食材图片，请稍后重试。",
   IMAGE_AI_UNAVAILABLE: "暂时无法生成食材图片，请稍后重试。",
   INGREDIENT_NOT_FOUND: "找不到这项食材。",
