@@ -65,7 +65,7 @@ class RecipeAITest(unittest.TestCase):
         self.client = self.enterContext(TestClient(create_app(database, clock, recipe_generator=self.generator)))
 
     def post(self, action, body, key=None):
-        return self.client.post(f"/api/v1/menus/today/{action}", json=body, headers={
+        return self.client.post(f"/menu/api/v1/menus/today/{action}", json=body, headers={
             "Idempotency-Key": key or str(uuid4()), "X-Menu-Date": "2026-11-16",
         })
 
@@ -85,7 +85,7 @@ class RecipeAITest(unittest.TestCase):
             "scope": "one", "slot": 1, "stock_version": 1, "revision": menu["revision"],
         })
         self.assertEqual(replaced.status_code, 202, replaced.text)
-        job = self.client.get(f"/api/v1/menus/today/replace/{replaced.json()['job_id']}").json()
+        job = self.client.get(f"/menu/api/v1/menus/today/replace/{replaced.json()['job_id']}").json()
         self.assertEqual(job["status"], "succeeded")
         self.assertTrue(job["menu"]["dishes"][0]["name"].endswith("二"))
         self.assertEqual(job["menu"]["dishes"][1:], menu["dishes"][1:])
@@ -126,7 +126,7 @@ class RecipeAITest(unittest.TestCase):
         response = self.post("replace", {"scope": "all", "stock_version": 1,
                                          "revision": menu["revision"]})
         self.assertEqual(response.status_code, 202)
-        job = self.client.get(f"/api/v1/menus/today/replace/{response.json()['job_id']}").json()
+        job = self.client.get(f"/menu/api/v1/menus/today/replace/{response.json()['job_id']}").json()
         self.assertEqual(job["status"], "failed")
         self.assertEqual(job["error"]["code"], "RECIPE_AI_UNAVAILABLE")
         self.assertEqual(self.store.get_today(), menu)
