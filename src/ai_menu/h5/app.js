@@ -1,6 +1,7 @@
 const get = (id) => document.getElementById(id);
 const stateLabels = { enough: "充足", low: "少量", empty: "用完" };
 const retries = new Map();
+const apiBase = "./api/v1";
 let inventory;
 let menu;
 let historyCursor;
@@ -36,7 +37,7 @@ async function api(path, body, day) {
     }
     if (day) headers["X-Menu-Date"] = day;
   }
-  const response = await fetch("/api/v1" + path, options);
+  const response = await fetch(apiBase + path, options);
   const result = await response.json();
   if (response.status < 500 && response.status !== 202) retries.delete(fingerprint);
   if (!response.ok) {
@@ -200,7 +201,7 @@ function ingredientThumbnail(item) {
     const photo = element("img");
     photo.alt = "";
     photo.loading = "lazy";
-    photo.src = `/api/v1/ingredient-images/${id}`;
+    photo.src = `${apiBase}/ingredient-images/${id}`;
     const fallback = ingredientIcon(item.food_group);
     photo.addEventListener("error", () => { thumbnail.textContent = fallback; }, { once: true });
     thumbnail.append(photo);

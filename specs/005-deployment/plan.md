@@ -13,3 +13,41 @@
 默认分支调整为 master：同步脚本的 fetch、checkout 和 merge 目标，验收 shell 语法与分支引用。远程拉取在服务器验证。
 
 日志目录调整：默认路径统一为 /opt/logs/ai-menu，更新启动脚本和 server.py；仍支持 MENU_LOG_DIR 覆盖。验收脚本语法和默认路径一致性，实际服务器目录权限在部署时核对。
+
+## NGINX 反向代理实施计划
+
+1. 确认后在仓库提供 NGINX 站点配置范例和 Linux 安装、启用及回滚说明。配置 80 端口监听、整站代理到 `127.0.0.1:8000` 及转发头。
+2. 在目标服务器核对应用监听、现有 NGINX 站点及 80 端口占用。已有站点时按域名增加配置。确认客户端到 80 端口的网络可达性。
+3. 在服务器安装站点配置，通过 `nginx -t` 后平滑重载，在客户端验证首页、静态资源和 API。回滚时移除本次启用的站点配置，通过语法检查后重载。
+
+影响范围为仓库部署配置范例、部署说明和目标服务器的 NGINX 站点配置。应用启动脚本及数据库不涉及改动。服务器安装和验收需要服务器访问权限。
+
+## 统一路径前缀实施计划
+
+1. 在 `src/ai_menu/api.py` 使用同一个 FastAPI 应用，通过带 `/menu` 前缀的路由器注册首页和业务接口，调整静态挂载及文档路径，并添加保留查询参数的入口重定向。
+2. 在前端改用相对于 `/menu/` 的静态资源和 API 地址，统一生成 API 请求与食材图片地址。
+3. 更新 `scripts/start.sh` 的健康检查路径及现有使用旧入口的测试。覆盖重定向、静态资源、代表性 API、接口文档及旧路径返回 404，运行现有测试和脚本语法检查。
+4. 提供保留路径的 NGINX 配置。域名和 NGINX 重载在目标服务器验收。
+
+影响范围为后端路由、H5 页面和脚本、启动健康检查、相关测试及部署说明。无数据库迁移。
+
+在 `devinzhou.online` 的 NGINX 站点内启用以下配置。替换此前专为菜单应用设置的根路径、`/h5/` 和 `/api/v1/` 代理。保持 `proxy_pass` 上游地址无路径部分，以保留 `/menu/` 前缀。
+
+```nginx
+location = /menu {
+    return 308 /menu/$is_args$args;
+}
+
+location ^~ /menu/ {
+    proxy_pass http://127.0.0.1:8000;
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_read_timeout 180s;
+}
+```
+
+在目标服务器更新并启动应用后，执行 `sudo nginx -t && sudo systemctl reload nginx`，再访问域名下的 `/menu/`。前端部分写操作依赖浏览器安全上下文中的 `crypto.randomUUID()`，通过域名执行这些操作需使用 HTTPS。
+
+本地验收覆盖入口跳转、静态资源、OpenAPI 路径和旧路径 404，shell 和 JavaScript 语法检查通过。全量测试 31 项中 30 项通过，补充食材入库存量确认测试在修改前后的版本均返回同样的 422。目标服务器待验收。

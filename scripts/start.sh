@@ -23,7 +23,7 @@ pid=$!
 echo "$pid" > "$pidfile"
 for _ in {1..30}; do
   kill -0 "$pid" 2>/dev/null || { echo "Startup failed; inspect $MENU_LOG_DIR"; exit 1; }
-  if .venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${MENU_PORT:-8000}/', timeout=1)" 2>/dev/null; then
+  if .venv/bin/python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${MENU_PORT:-8000}/menu/', timeout=1)" 2>/dev/null; then
     echo "Started PID $pid; logs: $MENU_LOG_DIR"
     exit 0
   fi

@@ -17,11 +17,21 @@ from ai_menu.seed_recipes import seed
 class LocalH5Test(unittest.TestCase):
     def test_home_and_assets(self):
         with TestClient(create_app(":memory:")) as client:
-            home = client.get("/")
+            redirect = client.get("/menu?view=today", follow_redirects=False)
+            self.assertEqual(redirect.status_code, 308)
+            self.assertEqual(redirect.headers["location"], "/menu/?view=today")
+            home = client.get("/menu/")
             self.assertEqual(home.status_code, 200)
             self.assertIn("今天吃什么", home.text)
-            for path in ("/h5/app.js", "/h5/styles.css"):
+            for asset in ("app.js", "styles.css"):
+                self.assertIn(f'"./h5/{asset}?', home.text)
+                self.assertEqual(client.get(f"/menu/h5/{asset}").status_code, 200)
+            for path in ("/menu/docs", "/menu/docs/oauth2-redirect", "/menu/redoc"):
                 self.assertEqual(client.get(path).status_code, 200)
+            schema = client.get("/menu/openapi.json").json()
+            self.assertIn("/menu/api/v1/ingredients", schema["paths"])
+            for path in ("/", "/h5/app.js", "/api/v1/ingredients", "/docs"):
+                self.assertEqual(client.get(path).status_code, 404)
 
     def test_schedule_boundary_replay_and_cooked_menu(self):
         with TemporaryDirectory() as temporary:

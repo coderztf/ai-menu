@@ -13,9 +13,9 @@ from threading import Lock
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import BackgroundTasks, FastAPI, Header, Query, Request
+from fastapi import APIRouter, BackgroundTasks, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -256,10 +256,25 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
             with suppress(asyncio.CancelledError):
                 await task
 
-    app = FastAPI(title="家庭菜单", lifespan=lifespan)
-    app.mount("/h5", StaticFiles(directory=assets), name="h5")
+    prefix = "/menu"
+    app = FastAPI(
+        title="家庭菜单",
+        lifespan=lifespan,
+        docs_url=f"{prefix}/docs",
+        redoc_url=f"{prefix}/redoc",
+        openapi_url=f"{prefix}/openapi.json",
+        swagger_ui_oauth2_redirect_url=f"{prefix}/docs/oauth2-redirect",
+    )
+    router = APIRouter(prefix=prefix)
+    app.mount(f"{prefix}/h5", StaticFiles(directory=assets), name="h5")
 
-    @app.get("/", include_in_schema=False)
+    @app.get(prefix, include_in_schema=False)
+    def redirect_to_home(request: Request):
+        query = request.url.query
+        suffix = f"?{query}" if query else ""
+        return RedirectResponse(f"{prefix}/{suffix}", status_code=308)
+
+    @router.get("/", include_in_schema=False)
     def home():
         return FileResponse(assets / "index.html", headers={"Cache-Control": "no-cache"})
 
@@ -284,7 +299,7 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
             return error_response(503, "WRITE_RETRY_EXHAUSTED", {})
         raise error
 
-    @app.get("/api/v1/ingredients", response_model=IngredientList)
+    @router.get("/api/v1/ingredients", response_model=IngredientList)
     def ingredients(q: Annotated[str | None, Query(max_length=80)] = None):
         with service.transaction() as conn:
             rows = conn.execute("""
@@ -302,14 +317,14 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
                 return path
         return None
 
-    @app.get("/api/v1/ingredient-images")
+    @router.get("/api/v1/ingredient-images")
     def ingredient_images():
         return {"ids": sorted({int(path.stem) for path in image_cache.iterdir()
                                if path.suffix in (".webp", ".svg")
                                and path.stem.isascii() and path.stem.isdecimal()
                                and path.is_file()}) if image_cache.is_dir() else []}
 
-    @app.get("/api/v1/ingredient-images/{ingredient_id}")
+    @router.get("/api/v1/ingredient-images/{ingredient_id}")
     def ingredient_image(ingredient_id: Annotated[int, Field(gt=0)]):
         path = cached_image(ingredient_id)
         if path is None:
@@ -321,7 +336,7 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
             "X-Content-Type-Options": "nosniff",
         })
 
-    @app.post("/api/v1/ingredient-images/{ingredient_id}")
+    @router.post("/api/v1/ingredient-images/{ingredient_id}")
     def generate_ingredient_image(ingredient_id: Annotated[int, Field(gt=0)]):
         if cached_image(ingredient_id) is not None:
             return {"ingredient_id": ingredient_id}
@@ -355,31 +370,31 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
             image_lock.release()
         return {"ingredient_id": ingredient_id}
 
-    @app.post("/api/v1/ingredients/{ingredient_id}/delete", response_model=Inventory)
+    @router.post("/api/v1/ingredients/{ingredient_id}/delete", response_model=Inventory)
     def delete_ingredient(ingredient_id: Annotated[int, Field(gt=0)], body: Deletion, key: Key):
         return service.delete_ingredient(ingredient_id, body.stock_version, key)
 
-    @app.get("/api/v1/inventory", response_model=Inventory)
+    @router.get("/api/v1/inventory", response_model=Inventory)
     def inventory():
         return service.get_inventory()
 
-    @app.post("/api/v1/inventory/parse", response_model=Preview)
+    @router.post("/api/v1/inventory/parse", response_model=Preview)
     def parse(body: ParseInput):
         return service.parse(body.text)
 
-    @app.post("/api/v1/inventory/confirm", response_model=Inventory)
+    @router.post("/api/v1/inventory/confirm", response_model=Inventory)
     def update_inventory(body: StockConfirmation, key: Key):
         return service.confirm(body.stock_version, [StockPatch(**item.model_dump()) for item in body.items], key)
 
-    @app.get("/api/v1/menus/today", response_model=Menu)
+    @router.get("/api/v1/menus/today", response_model=Menu)
     def menu():
         return service.get_today()
 
-    @app.post("/api/v1/menus/today/generate", response_model=Menu)
+    @router.post("/api/v1/menus/today/generate", response_model=Menu)
     def generate(body: Input, day: MenuDate, key: Key):
         return service.write_menu("generate", day.isoformat(), key, {})
 
-    @app.post("/api/v1/menus/today/replace", status_code=202)
+    @router.post("/api/v1/menus/today/replace", status_code=202)
     def replace(body: Replacement, day: MenuDate, key: Key, background: BackgroundTasks):
         payload = body.model_dump(exclude_none=True)
         day = day.isoformat()
@@ -400,7 +415,7 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
         background.add_task(run_replacement, key, day, payload)
         return job
 
-    @app.get("/api/v1/menus/today/replace/{job_id}")
+    @router.get("/api/v1/menus/today/replace/{job_id}")
     def replacement_status(job_id: UUID):
         with jobs_lock:
             existing = replacement_jobs.get(str(job_id))
@@ -408,17 +423,18 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
             return error_response(404, "MENU_JOB_NOT_FOUND", {})
         return existing[1]
 
-    @app.post("/api/v1/menus/today/confirm-cooked", response_model=CookResult)
+    @router.post("/api/v1/menus/today/confirm-cooked", response_model=CookResult)
     def confirm_cooked(body: CookConfirmation, day: MenuDate, key: Key):
         payload = body.model_dump(exclude_none=True)
         payload["cooked_slots"].sort()
         payload["remaining"].sort(key=lambda row: row["ingredient_id"])
         return service.write_menu("confirm-cooked", day.isoformat(), key, payload)
 
-    @app.get("/api/v1/cooking-history", response_model=History)
+    @router.get("/api/v1/cooking-history", response_model=History)
     def history(before: date | None = None, limit: Annotated[int, Query(ge=1, le=50)] = 20):
         return service.history(before.isoformat() if before else None, limit)
 
+    app.include_router(router)
     return app
 
 

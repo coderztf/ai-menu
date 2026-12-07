@@ -63,7 +63,7 @@ class MenuAPITest(unittest.TestCase):
         seed(self.database)
         self.client = self.enterContext(TestClient(create_app(self.database, lambda: self.day,
                                                             recipe_generator=InventoryModelStub(), require_model=False)))
-        self.base = "/api/v1"
+        self.base = "/menu/api/v1"
         self.menu = self.base + "/menus/today"
 
     def post_menu(self, action, payload, key=None, day="2026-11-16"):
