@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from .inventory_service import InventoryError, InventoryService, encode
 from .recipe_ai import RecipeAIError, validate_candidates, validate_supplements
-from .recommender import Recipe, Requirement, Stock, recommend
+from .recommender import Recipe, Requirement, Stock, recommend, valid_menu_groups
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -22,7 +22,9 @@ def today():
 
 class MenuService(InventoryService):
     def __init__(self, database, clock=today, generator=None, *, require_model=False):
-        super().__init__(database, getattr(generator, "parse_inventory", None))
+        super().__init__(
+            database, getattr(generator, "parse_inventory", None), getattr(generator, "classify_ingredients", None)
+        )
         self.require_model = require_model
         self.clock = clock
         self.generator = generator
@@ -180,16 +182,16 @@ class MenuService(InventoryService):
                     affected.add(detail["ingredient_id"])
                 if state == "low":
                     low.add(item.code)
-            dishes.append((recipe.id, "meat" in groups, groups == {"plant"}, affected, low))
+            dishes.append((recipe.id, groups, affected, low))
 
         best = None
         unavailable = []
         for combo in combinations(dishes, 3):
-            if not any(dish[1] for dish in combo) or not any(dish[2] for dish in combo):
+            if not valid_menu_groups([dish[1] for dish in combo]):
                 continue
-            affected = set().union(*(dish[3] for dish in combo))
+            affected = set().union(*(dish[2] for dish in combo))
             conflicts = sum(count > 1 for count in Counter(
-                code for dish in combo for code in dish[4]
+                code for dish in combo for code in dish[3]
             ).values())
             key = (len(affected), conflicts, tuple(dish[0] for dish in combo))
             if best is None or key < best:

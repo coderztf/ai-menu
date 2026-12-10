@@ -6,7 +6,6 @@ let inventory;
 let menu;
 let historyCursor;
 let busy = false;
-let menuRefreshTimer;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -84,6 +83,7 @@ const errors = {
 };
 
 const inventoryAIReasons = {
+  invalid_classification: "无法确定新食材的荤素分类，请核对名称后重试。",
   not_configured: "库存识别模型尚未配置，请填写模型地址和名称后重启后台。",
   upstream_http: "模型服务返回错误",
   timeout: "库存识别请求超时，请稍后重试。",
@@ -103,9 +103,9 @@ const recipeAIReasons = {
   supplement_unavailable: "当前库存较少，但没有可用的补充食材建议，请先登记可购买的食材。",
 };
 
-async function run(action, trigger) {
-  if (busy) return;
-  busy = true;
+async function run(action, trigger, { exclusive = true } = {}) {
+  if (exclusive && busy) return;
+  if (exclusive) busy = true;
   if (trigger) trigger.disabled = true;
   notice();
   try {
@@ -136,14 +136,14 @@ async function run(action, trigger) {
     notice(errors[error.message] || "操作未完成，请检查后台是否运行，然后重试。", true);
   } finally {
     if (trigger) trigger.disabled = false;
-    busy = false;
+    if (exclusive) busy = false;
   }
 }
 
-function button(text, action, className) {
+function button(text, action, className, options) {
   const node = element("button", text, className);
   node.type = "button";
-  node.addEventListener("click", () => run(action, node));
+  node.addEventListener("click", () => run(action, node, options));
   return node;
 }
 
@@ -245,15 +245,75 @@ function ingredientStrip(items, limit) {
   return list;
 }
 
-async function generateIngredientImage(item) {
-  notice(`正在生成「${item.name}」的图片…`);
-  await api(`/ingredient-images/${item.id}`, {});
+const pendingIngredientImages = new Set();
+let imageProgressCollapsed = false;
+
+function updateImageProgressVisibility() {
+  const hasPending = pendingIngredientImages.size > 0;
+  const progress = get("image-progress");
+  const show = get("image-progress-show");
+  const focusInProgress = progress.contains(document.activeElement);
+  progress.hidden = !hasPending || imageProgressCollapsed;
+  show.hidden = !hasPending || !imageProgressCollapsed;
+  if (!hasPending && (focusInProgress || document.activeElement === show)) {
+    get("stock-title").focus();
+  }
+}
+
+function updateIngredientImage(item) {
   generatedImageIds.add(item.id);
   for (const thumbnail of document.querySelectorAll(`[data-ingredient-image="${item.id}"]`)) {
     thumbnail.replaceWith(ingredientThumbnail(item));
   }
-  renderStockCards();
-  notice(`已添加「${item.name}」的图片。`);
+}
+
+async function refreshImageProgress() {
+  const refresh = get("image-progress-refresh");
+  const error = get("image-progress-error");
+  if (refresh.disabled) return;
+  refresh.disabled = true;
+  refresh.textContent = "刷新中…";
+  error.hidden = true;
+  try {
+    const { ids } = await api("/ingredient-images");
+    const ingredients = new Map(inventory.items.map(({ ingredient }) => [ingredient.id, ingredient]));
+    for (const id of ids) {
+      if (generatedImageIds.has(id)) continue;
+      const item = ingredients.get(id);
+      if (item) updateIngredientImage(item);
+      else generatedImageIds.add(id);
+    }
+    renderStockCards();
+  } catch {
+    error.hidden = pendingIngredientImages.size === 0;
+  } finally {
+    refresh.disabled = false;
+    refresh.textContent = "刷新进度";
+  }
+}
+
+async function generateIngredientImage(item) {
+  if (pendingIngredientImages.has(item.id)) return;
+  const list = get("image-progress-list");
+  const row = element("li", undefined, "task-progress-row");
+  row.dataset.status = "running";
+  row.append(element("span", item.name), element("span", "执行中", "task-progress-state"));
+  pendingIngredientImages.add(item.id);
+  imageProgressCollapsed = false;
+  get("image-progress-error").hidden = true;
+  list.append(row);
+  updateImageProgressVisibility();
+
+  try {
+    await api(`/ingredient-images/${item.id}`, {});
+    updateIngredientImage(item);
+    notice(`已添加「${item.name}」的图片。`);
+  } finally {
+    pendingIngredientImages.delete(item.id);
+    row.remove();
+    updateImageProgressVisibility();
+    renderStockCards();
+  }
 }
 
 function renderStockCards() {
@@ -274,7 +334,10 @@ function renderStockCards() {
     if (item.note) details.append(element("div", item.note, "stock-note muted"));
     if (item.prioritize) details.append(element("span", "优先使用", "stock-priority"));
     if (!stockPhotos.has(item.ingredient.name) && !generatedImageIds.has(item.ingredient.id)) {
-      details.append(button("AI 生成图片", () => generateIngredientImage(item.ingredient), "secondary image-action"));
+      const imageButton = button("AI 生成图片", () => generateIngredientImage(item.ingredient),
+        "secondary image-action", { exclusive: false });
+      imageButton.disabled = pendingIngredientImages.has(item.ingredient.id);
+      details.append(imageButton);
     }
     const deleteButton = button("×", async () => {
       if (!window.confirm(`确定删除「${item.ingredient.name}」？再次录入可恢复。`)) return;
@@ -284,7 +347,7 @@ function renderStockCards() {
       get("preview").replaceChildren();
       renderInventory();
       notice("食材已删除。");
-      scheduleMenuRefresh();
+      renderMenuStockNotice();
     }, "delete-action");
     deleteButton.setAttribute("aria-label", `删除${item.ingredient.name}`);
     deleteButton.title = `删除${item.ingredient.name}`;
@@ -337,7 +400,7 @@ async function saveStock(stockVersion, items) {
   get("preview").replaceChildren();
   renderInventory();
   notice("库存已更新。");
-  await refreshMenu();
+  renderMenuStockNotice();
 }
 
 function renderPreview(preview) {
@@ -389,26 +452,24 @@ function renderPreview(preview) {
 
 async function refreshMenu() {
   menu = await api("/menus/today");
-  if (menu.status === "not_generated" || menu.stale) {
+  if (menu.status === "not_generated") {
     menu = await api("/menus/today/generate", {}, menu.menu_date);
   }
   renderMenu();
 }
 
-function scheduleMenuRefresh() {
-  clearTimeout(menuRefreshTimer);
-  menuRefreshTimer = setTimeout(async () => {
-    menuRefreshTimer = undefined;
-    try {
-      await refreshMenu();
-    } catch (error) {
-      notice(errors[error.message] || "菜单刷新失败，请稍后重试。", true);
-    }
-  }, 300);
+function currentStockVersion() {
+  return Math.max(menu.current_stock_version, inventory?.stock_version ?? 0);
+}
+
+function renderMenuStockNotice() {
+  const stale = menu && menu.status !== "not_generated" && menu.status !== "cooked"
+    && menu.stock_version !== currentStockVersion();
+  get("menu-stock-notice").hidden = !stale;
 }
 
 function revision() {
-  return { revision: menu.revision, stock_version: menu.current_stock_version };
+  return { revision: menu.revision, stock_version: currentStockVersion() };
 }
 
 async function replace(scope, slot) {
@@ -460,6 +521,7 @@ function dishCard(dish) {
 }
 
 function renderMenu() {
+  renderMenuStockNotice();
   const target = get("menu");
   const date = get("menu-date");
   date.textContent = menu.menu_date;
@@ -469,8 +531,8 @@ function renderMenu() {
     const names = new Map(inventory.items.map((item) => [item.ingredient.id, item.ingredient.name]));
     const missing = menu.diagnostics?.unavailable_ingredient_ids.map((id) => names.get(id)).filter(Boolean);
     const panel = element("div", undefined, "panel");
-    panel.append(element("h2", "当前库存凑不齐三道菜"),
-                 element("p", missing?.length ? "可补录：" + missing.join("、") : "更新库存后可重新生成。", "muted"));
+    panel.append(element("h2", "上次生成时库存凑不齐三道菜"),
+                 element("p", missing?.length ? "可补录：" + missing.join("、") : "可到食材库存补录食材。", "muted"));
     const link = element("a", "录入库存");
     link.href = "#stock";
     panel.append(link);
@@ -757,6 +819,18 @@ get("task-progress-refresh").addEventListener("click", (event) => {
   get("task-progress-error").hidden = true;
   clearTimeout(taskPollTimer);
   void pollTaskProgress();
+});
+
+get("image-progress-refresh").addEventListener("click", refreshImageProgress);
+get("image-progress-hide").addEventListener("click", () => {
+  imageProgressCollapsed = true;
+  updateImageProgressVisibility();
+  get("image-progress-show").focus();
+});
+get("image-progress-show").addEventListener("click", () => {
+  imageProgressCollapsed = false;
+  updateImageProgressVisibility();
+  get("image-progress-hide").focus();
 });
 
 get("stock-search").addEventListener("input", resetStockFilter);

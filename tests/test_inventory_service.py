@@ -24,7 +24,8 @@ class InventoryServiceTest(unittest.TestCase):
         finally:
             conn.close()
         self.parser = Mock()
-        self.service = InventoryService(database, self.parser)
+        self.classifier = Mock()
+        self.service = InventoryService(database, self.parser, self.classifier)
 
     def reply(self, *rows, unresolved=()):
         self.parser.return_value = {"items": [
@@ -72,13 +73,45 @@ class InventoryServiceTest(unittest.TestCase):
             StockPatch(None, "low", ingredient_name="平菇"),
             StockPatch(None, "enough", ingredient_name="虾仁"),
         ])
-        inventory = self.service.confirm(preview["stock_version"], patches, uuid4())
+        self.classifier.return_value = {"平菇": "plant", "虾仁": "other_animal"}
+        key = uuid4()
+        inventory = self.service.confirm(preview["stock_version"], patches, key)
+        self.assertEqual(inventory, self.service.confirm(preview["stock_version"], patches, key))
+        self.classifier.assert_called_once_with(["平菇", "虾仁"])
+        shrimp = next(item for item in self.service.get_inventory()["items"] if item["ingredient"]["name"] == "虾仁")
+        self.assertEqual(shrimp["ingredient"]["food_group"], "other_animal")
         mushroom = next(item for item in inventory["items"] if item["ingredient"]["name"] == "平菇")
         self.reply(("平菇", "low", "1包", False))
         preview = self.service.parse("还剩1包平菇")
         self.assertEqual(preview["items"], [
             asdict(StockPatch(mushroom["ingredient"]["id"], "low", "1包")),
         ])
+
+    def test_unknown_classification_leaves_batch_unchanged(self):
+        self.classifier.return_value = {"鸡翅": "unknown"}
+        before = self.service.get_inventory()
+        with self.assertRaisesRegex(InventoryError, "INVENTORY_AI_UNAVAILABLE"):
+            self.service.confirm(0, [
+                StockPatch(self.ids["tomato"], "enough"),
+                StockPatch(None, "enough", ingredient_name="鸡翅"),
+            ], uuid4())
+        self.assertEqual(self.service.get_inventory(), before)
+        self.assertEqual(self.counts(), (0, 0, 0))
+        with self.service.transaction() as conn:
+            self.assertIsNone(self.service._lookup_ingredient(conn, "鸡翅"))
+
+    def test_stock_changes_during_classification(self):
+        def classify(names):
+            self.assertEqual(names, ["鸡翅"])
+            self.service.confirm(0, [StockPatch(self.ids["tomato"], "enough")], uuid4())
+            return {"鸡翅": "meat"}
+
+        self.classifier.side_effect = classify
+        with self.assertRaisesRegex(InventoryError, "STOCK_VERSION_CONFLICT"):
+            self.service.confirm(0, [StockPatch(None, "enough", ingredient_name="鸡翅")], uuid4())
+        with self.service.transaction() as conn:
+            self.assertIsNone(self.service._lookup_ingredient(conn, "鸡翅"))
+        self.assertEqual(self.service.get_inventory()["stock_version"], 1)
 
     def test_invalid_model_response_leaves_inventory_unchanged(self):
         self.reply(("平菇", "unknown", None, False))
