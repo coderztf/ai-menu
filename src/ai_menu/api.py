@@ -222,6 +222,7 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
     assets = STATIC_ROOT
     replacement_jobs = OrderedDict()
     jobs_lock = Lock()
+    scheduled_jobs = {}
     image_lock = Lock()
     image_cache = Path(f"{database}.ingredient-images")
 
@@ -243,12 +244,21 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
             replacement_jobs[key] = (request, {"job_id": key, **result})
 
 
+    def scheduled_job_changed(job_id, running):
+        with jobs_lock:
+            if running:
+                scheduled_jobs[job_id] = {
+                    "job_id": job_id, "type": "scheduled_generation", "status": "running",
+                }
+            else:
+                del scheduled_jobs[job_id]
+
     @asynccontextmanager
     async def lifespan(app):
         if not schedule:
             yield
             return
-        task = asyncio.create_task(run_scheduler(service))
+        task = asyncio.create_task(run_scheduler(service, scheduled_job_changed))
         try:
             yield
         finally:
@@ -414,6 +424,17 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
             replacement_jobs[key] = (request, job)
         background.add_task(run_replacement, key, day, payload)
         return job
+
+    @router.get("/api/v1/menus/today/active-tasks")
+    def active_tasks():
+        with jobs_lock:
+            tasks = [
+                {"job_id": job["job_id"], "type": "replacement", "status": job["status"]}
+                for _, job in replacement_jobs.values()
+                if job["status"] in ("queued", "running")
+            ]
+            tasks.extend(scheduled_jobs.values())
+        return JSONResponse({"tasks": tasks}, headers={"Cache-Control": "no-store"})
 
     @router.get("/api/v1/menus/today/replace/{job_id}")
     def replacement_status(job_id: UUID):
