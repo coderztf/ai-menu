@@ -34,9 +34,10 @@ def encode(value):
 
 
 class InventoryService:
-    def __init__(self, database, inventory_parser=None):
+    def __init__(self, database, inventory_parser=None, ingredient_classifier=None):
         self.database = database
         self.inventory_parser = inventory_parser
+        self.ingredient_classifier = ingredient_classifier
 
     @contextmanager
     def transaction(self, *, write=False):
@@ -151,20 +152,49 @@ class InventoryService:
         return re.fullmatch(r"[\u3400-\u9fffA-Za-z0-9][\u3400-\u9fffA-Za-z0-9 ·-]{0,39}", name) is not None
 
     @staticmethod
-    def _resolve_or_create(conn, name):
+    def _lookup_ingredient(conn, name):
         alias = conn.execute("SELECT ingredient_id FROM ingredient_alias WHERE alias=?", (name,)).fetchone()
         if alias is not None:
             return alias[0]
         existing = conn.execute("SELECT id FROM ingredient WHERE name=? ORDER BY id LIMIT 1", (name,)).fetchone()
-        if existing is not None:
-            return existing[0]
+        return existing[0] if existing is not None else None
+
+    @staticmethod
+    def _create_ingredient(conn, name, group):
         code = "custom_" + sha256(name.encode()).hexdigest()[:56]
         row = conn.execute("""
             INSERT INTO ingredient (code,name,stock_policy,food_group)
-            VALUES (?,?,'tracked','plant') RETURNING id
-        """, (code, name)).fetchone()
+            VALUES (?,?,'tracked',?) RETURNING id
+        """, (code, name, group)).fetchone()
         conn.execute("INSERT INTO ingredient_alias(alias,ingredient_id) VALUES (?,?)", (name, row[0]))
         return row[0]
+
+    def _classify_ingredients(self, names):
+        if not names:
+            return {}
+        if self.ingredient_classifier is None:
+            raise InventoryError("INVENTORY_AI_UNAVAILABLE", reason="not_configured")
+        try:
+            groups = self.ingredient_classifier(names)
+            if (not isinstance(groups, dict) or groups.keys() != set(names)
+                    or any(group not in ("meat", "other_animal", "egg", "plant") for group in groups.values())):
+                raise RecipeAIError("Invalid ingredient classification", reason="invalid_classification")
+        except RecipeAIError as error:
+            raise InventoryError(
+                "INVENTORY_AI_UNAVAILABLE", reason=error.reason, upstream_status=error.upstream_status
+            ) from error
+        return groups
+
+    def _check_confirmation(self, conn, request_key, operation, digest, stock_version):
+        saved = conn.execute("SELECT * FROM write_request WHERE request_key=?", (request_key,)).fetchone()
+        if saved is not None:
+            if saved["operation"] != operation or saved["payload_hash"] != digest:
+                raise InventoryError("IDEMPOTENCY_KEY_REUSED")
+            return json.loads(saved["response_json"])
+        version = self._version(conn)
+        if version != stock_version:
+            raise InventoryError("STOCK_VERSION_CONFLICT", stock_version=version)
+        return None
 
     def confirm(self, stock_version, patches, request_key):
         try:
@@ -205,24 +235,32 @@ class InventoryService:
         digest = sha256(encode(request).encode()).digest()
         operation = "POST /api/v1/inventory/confirm"
 
+        names = [item["ingredient_name"] for item in normalized if "ingredient_name" in item]
+        classifications = {}
+        if names:
+            with self.transaction() as conn:
+                saved = self._check_confirmation(conn, request_key, operation, digest, stock_version)
+                if saved is not None:
+                    return saved
+                unknown = [name for name in names if self._lookup_ingredient(conn, name) is None]
+            classifications = self._classify_ingredients(unknown)
+
         with self.transaction(write=True) as conn:
-            saved = conn.execute("SELECT * FROM write_request WHERE request_key=?", (request_key,)).fetchone()
+            saved = self._check_confirmation(conn, request_key, operation, digest, stock_version)
             if saved is not None:
-                if saved["operation"] != operation or saved["payload_hash"] != digest:
-                    raise InventoryError("IDEMPOTENCY_KEY_REUSED")
-                return json.loads(saved["response_json"])
-            version = self._version(conn)
-            if version != stock_version:
-                raise InventoryError("STOCK_VERSION_CONFLICT", stock_version=version)
+                return saved
 
             changes = []
             restored = False
             resolved = set()
-            for item in request["items"]:
+            for data in request["items"]:
+                item = data.copy()
                 ingredient_id = item.pop("ingredient_id")
                 name = item.pop("ingredient_name", None)
                 if name is not None:
-                    ingredient_id = self._resolve_or_create(conn, name)
+                    ingredient_id = self._lookup_ingredient(conn, name)
+                    if ingredient_id is None:
+                        ingredient_id = self._create_ingredient(conn, name, classifications[name])
                 if ingredient_id in resolved:
                     raise InventoryError("INVALID_INPUT", field="items", ingredient_id=ingredient_id)
                 resolved.add(ingredient_id)

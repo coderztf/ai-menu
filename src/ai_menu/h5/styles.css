@@ -50,8 +50,8 @@ h3 { font-size: 1.1rem; }
   border: 1px solid var(--line); background: var(--surface); padding: 15px; border-radius: 12px;
 }
 .card { min-width: 0; }
-#task-progress-show { margin-bottom: 16px; color: #185940; border-color: #74a491; background: #def2e9; }
-#task-progress {
+#task-progress-show, #image-progress-show { margin-bottom: 16px; color: #185940; border-color: #74a491; background: #def2e9; }
+#task-progress, #image-progress {
   margin-bottom: 16px; background: #def2e9; border-color: #99c5b3;
   border-inline-start: 4px solid #197057;
 }
@@ -66,7 +66,7 @@ h3 { font-size: 1.1rem; }
 .task-progress-actions button:hover:enabled { background: #eff9f3; }
 #task-progress-result { margin: 8px 0 0; color: #185940; font-weight: 650; }
 .task-progress ul:empty { margin: 0; }
-#task-progress-error { margin: 6px 0 0; font-size: .875rem; color: #85203e; }
+#task-progress-error, #image-progress-error { margin: 6px 0 0; font-size: .875rem; color: #85203e; }
 .task-progress h2 { margin: 0; font-size: 1rem; }
 .task-progress ul { margin: 6px 0 0; padding: 0; list-style: none; }
 .task-progress-row {
@@ -87,7 +87,7 @@ h3 { font-size: 1.1rem; }
 [data-status="running"] > .task-progress-state::before {
   width: 10px; height: 10px; background: transparent;
   border: 2px solid currentColor; border-right-color: transparent;
-  animation: spin .8s linear 3;
+  animation: spin .8s linear infinite;
 }
 @media (prefers-reduced-motion: reduce) {
   [data-status="running"] > .task-progress-state::before { animation: none; }

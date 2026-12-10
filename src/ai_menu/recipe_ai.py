@@ -77,7 +77,7 @@ class ChatRecipeGenerator:
             "可假设有水和普通食用油。只返回 JSON 对象，格式为 "
             '{"recipes":[{"name":"菜名","kind":"dish","minutes":15,"instructions":["步骤"],'
             '"ingredients":[{"code":"清单中的代码","amount_hint":"三人份用量"}]}]}。'
-            "提供最多八道不同的菜，覆盖含肉菜、纯素菜和蛋菜，排除汤、主食和已有菜名。"
+            "提供最多八道不同的菜，覆盖含肉菜、纯素菜和蛋菜，排除汤、主食和已有菜名。候选应能组成至少一道纯素、最多两道荤菜的三菜菜单。"
             "不要使用用完或未录入食材。少量食材只可少量配菜，"
             "后端第一版会保守排除用到少量食材的菜，优先用充足和常备食材。"
             "所有烹饪中用到的受限食材必须列在 ingredients 中。"
@@ -98,6 +98,16 @@ class ChatRecipeGenerator:
         return self.complete(
             instructions, {"current": current, "options": options},
             timeout=None, operation="supplement",
+        )
+
+    def classify_ingredients(self, names):
+        return self.complete(
+            '按食材名称分类。返回 JSON 对象，键必须逐字对应输入食材，值为 meat、'
+            'other_animal、egg、plant 或 unknown。肉类、内脏、肉汤和动物油为 meat，'
+            '鱼虾等水产和其他动物性食材为 other_animal，蛋类为 egg，植物和菌菇为 plant。'
+            '成分混合时包含肉类就归 meat，否则依次判断其他动物性食材、蛋和植物。'
+            '无法可靠判断时用 unknown。不要新增或遗漏食材。',
+            {"names": names}, operation="ingredient_classification",
         )
 
     def parse_inventory(self, text, known_names):

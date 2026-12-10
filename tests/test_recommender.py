@@ -34,6 +34,19 @@ BASE_MENU = (PORK_DISH, EGG_DISH, TOMATO_DISH)
 
 
 class RecommendTest(unittest.TestCase):
+    def test_three_meat_dishes_are_rejected_on_generate_and_replace(self):
+        wings = Recipe(13, "蒜香焖鸡翅", 20, (Requirement("wings", "meat"), GARLIC))
+        three_meats = (PORK_DISH, wings, BEEF_DISH)
+        stock = {code: Stock("enough") for code in ("wings", "beef", "tomato")}
+        self.assertIsNone(recommend(three_meats, stock))
+        self.assertEqual(recommend((PORK_DISH, wings, TOMATO_DISH), stock),
+                         (PORK_DISH, TOMATO_DISH, wings))
+        self.assertIsNone(recommend(three_meats, stock,
+                                    current=(PORK_DISH, wings, TOMATO_DISH), replace_slot=3))
+        self.assertEqual(recommend(three_meats + (TOMATO_DISH,), stock,
+                                   current=three_meats, replace_slot=3),
+                         (PORK_DISH, wings, TOMATO_DISH))
+
     def test_menu_01_dish_and_balance(self):
         self.assertEqual(recommend(BASE_MENU + (SOUP, STAPLE), {
             "tomato": Stock("enough"), "potato": Stock("enough"),

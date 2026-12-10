@@ -14,6 +14,9 @@ from ai_menu.seed_recipes import seed
 
 
 class InventoryModelStub:
+    def classify_ingredients(self, names):
+        return {name: {"黄瓜": "plant"}[name] for name in names}
+
     def parse_inventory(self, text, known_names):
         common = [("番茄", "enough", None), ("生菜", "enough", None)]
         examples = {

@@ -33,6 +33,14 @@ class Stock:
 Menu = tuple[Recipe, Recipe, Recipe]
 
 
+def valid_menu_groups(dishes: Collection[set[str]]) -> bool:
+    return (
+        sum(bool(groups & {"meat", "other_animal"}) for groups in dishes) <= 2
+        and any("meat" in groups for groups in dishes)
+        and any(groups == {"plant"} for groups in dishes)
+    )
+
+
 def recommend(
     catalog: Collection[Recipe],
     stock: Mapping[str, Stock],
@@ -65,8 +73,7 @@ def recommend(
         available[recipe.id] = (
             recipe,
             {item.code for item in tracked},
-            "meat" in groups,
-            groups == {"plant"},
+            groups,
         )
 
     previous_ids = {recipe.id for recipe in current or ()}
@@ -82,7 +89,7 @@ def recommend(
         if ids_set == previous_ids or not fixed_ids <= ids_set:
             continue
         rows = [available[recipe_id] for recipe_id in ids]
-        if not any(row[2] for row in rows) or not any(row[3] for row in rows):
+        if not valid_menu_groups([row[2] for row in rows]):
             continue
         usage = Counter(code for row in rows for code in row[1])
         if any(count > 1 and stock[code].state == "low" for code, count in usage.items()):
