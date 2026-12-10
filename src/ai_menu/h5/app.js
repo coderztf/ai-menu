@@ -416,7 +416,6 @@ async function replace(scope, slot) {
   const body = { ...revision(), scope, slot };
   const day = menu.menu_date;
   const fingerprint = JSON.stringify([path, day, JSON.stringify(body)]);
-  notice("正在后台换菜…");
   let job = await api(path, body, day);
   while (job.status === "queued" || job.status === "running") {
     await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -435,7 +434,7 @@ async function replace(scope, slot) {
   }
   menu = job.menu;
   renderMenu();
-  notice(scope === "one" ? "已换一道菜。" : "已更换整套菜单。");
+  showTaskResult(scope === "one" ? "已换一道菜。" : "已更换整套菜单。", job.job_id);
 }
 
 function dishCard(dish) {
@@ -612,12 +611,119 @@ document.querySelector(".skip-link").addEventListener("click", (event) => {
   get("main-content").focus();
 });
 
+let taskPollTimer;
+let taskPollInFlight = false;
+let taskViewVersion = 0;
+let activeTaskIds = new Set();
+let taskMenuRefreshPending = false;
+let taskProgressCollapsed = false;
+let completedReplacementId;
+
+function showTaskResult(message, jobId) {
+  if (jobId) completedReplacementId = jobId;
+  const result = get("task-progress-result");
+  result.textContent = message;
+  result.hidden = !message;
+  taskProgressCollapsed = false;
+  if (jobId) {
+    for (const row of get("task-progress-list").children) {
+      if (row.dataset.jobId === jobId) {
+        row.remove();
+        break;
+      }
+    }
+  }
+  updateTaskProgressVisibility();
+}
+
+function updateTaskProgressVisibility() {
+  const hasContent = get("task-progress-list").children.length > 0 ||
+    !get("task-progress-result").hidden;
+  get("task-progress").hidden = !hasContent || taskProgressCollapsed;
+  const show = get("task-progress-show");
+  show.hidden = !hasContent || !taskProgressCollapsed;
+  if (show.hidden && document.activeElement === show) {
+    get(hasContent ? "task-progress-hide" : "today-title").focus();
+  }
+}
+
+function taskProgressVisible() {
+  return !document.hidden && !get("today").hidden;
+}
+
+function renderTaskProgress(tasks) {
+  const list = get("task-progress-list");
+  const existing = new Map(Array.from(list.children, (row) => [row.dataset.jobId, row]));
+  for (const { job_id, type, status } of tasks) {
+    const row = existing.get(job_id);
+    existing.delete(job_id);
+    if (row?.dataset.status === status) continue;
+
+    const name = type === "replacement" ? "换菜" : "定时生成菜单";
+    const label = status === "queued" ? "排队中" : "执行中";
+    const next = element("li", undefined, "task-progress-row");
+    next.dataset.jobId = job_id;
+    next.dataset.status = status;
+    next.append(element("span", name), element("span", label, "task-progress-state"));
+    if (row) row.replaceWith(next);
+    else list.append(next);
+  }
+  for (const row of existing.values()) row.remove();
+  updateTaskProgressVisibility();
+}
+
+async function pollTaskProgress() {
+  if (!taskProgressVisible() || taskPollInFlight) return;
+  taskPollInFlight = true;
+  const version = taskViewVersion;
+  const refresh = get("task-progress-refresh");
+  const refreshError = get("task-progress-error");
+  let receivedStatus = false;
+  try {
+    const { tasks } = await api("/menus/today/active-tasks");
+    if (version !== taskViewVersion) return;
+    receivedStatus = true;
+    refreshError.hidden = true;
+    const currentIds = new Set(tasks.map((task) => task.job_id));
+    taskMenuRefreshPending ||= [...activeTaskIds].some((id) => !currentIds.has(id));
+    if (tasks.some(({ job_id }) => job_id !== completedReplacementId && !activeTaskIds.has(job_id))) {
+      showTaskResult("");
+    }
+    activeTaskIds = currentIds;
+    renderTaskProgress(tasks.filter(({ job_id }) => job_id !== completedReplacementId));
+    if (!currentIds.has(completedReplacementId)) completedReplacementId = undefined;
+    if (taskMenuRefreshPending && inventory) {
+      const updatedMenu = await api("/menus/today");
+      if (version !== taskViewVersion) return;
+      menu = updatedMenu;
+      renderMenu();
+      taskMenuRefreshPending = false;
+    }
+  } catch {
+    if (!receivedStatus && refresh.disabled && version === taskViewVersion) refreshError.hidden = false;
+  } finally {
+    taskPollInFlight = false;
+    refresh.disabled = false;
+    refresh.textContent = "刷新进度";
+    if (taskProgressVisible()) {
+      taskPollTimer = setTimeout(pollTaskProgress, version === taskViewVersion ? 2000 : 0);
+    }
+  }
+}
+
+function updateTaskPolling() {
+  clearTimeout(taskPollTimer);
+  taskViewVersion += 1;
+  void pollTaskProgress();
+}
+
 function showView() {
   const destination = location.hash.slice(1);
   const views = ["today", "stock", "history"];
   const active = destination === "manual" ? "stock"
     : views.includes(destination) ? destination : "today";
   for (const id of views) get(id).hidden = id !== active;
+  updateTaskPolling();
   for (const link of get("main-nav").querySelectorAll("a")) {
     if (link.hash === "#" + active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -632,6 +738,26 @@ function showView() {
 
 showView();
 window.addEventListener("hashchange", showView);
+document.addEventListener("visibilitychange", updateTaskPolling);
+get("task-progress-hide").addEventListener("click", () => {
+  taskProgressCollapsed = true;
+  updateTaskProgressVisibility();
+  get("task-progress-show").focus();
+});
+get("task-progress-show").addEventListener("click", () => {
+  taskProgressCollapsed = false;
+  updateTaskProgressVisibility();
+  get("task-progress-hide").focus();
+});
+get("task-progress-refresh").addEventListener("click", (event) => {
+  if (!taskProgressVisible()) return;
+  const refresh = event.currentTarget;
+  refresh.disabled = true;
+  refresh.textContent = "刷新中…";
+  get("task-progress-error").hidden = true;
+  clearTimeout(taskPollTimer);
+  void pollTaskProgress();
+});
 
 get("stock-search").addEventListener("input", resetStockFilter);
 get("stock-filter").addEventListener("change", (event) => {

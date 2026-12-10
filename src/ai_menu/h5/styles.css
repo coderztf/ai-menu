@@ -50,6 +50,48 @@ h3 { font-size: 1.1rem; }
   border: 1px solid var(--line); background: var(--surface); padding: 15px; border-radius: 12px;
 }
 .card { min-width: 0; }
+#task-progress-show { margin-bottom: 16px; color: #185940; border-color: #74a491; background: #def2e9; }
+#task-progress {
+  margin-bottom: 16px; background: #def2e9; border-color: #99c5b3;
+  border-inline-start: 4px solid #197057;
+}
+.task-progress-heading {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+}
+.task-progress-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.task-progress-actions button {
+  flex: none; padding-inline: 12px; font-size: .875rem;
+  color: #185940; border-color: #74a491; background: #fff;
+}
+.task-progress-actions button:hover:enabled { background: #eff9f3; }
+#task-progress-result { margin: 8px 0 0; color: #185940; font-weight: 650; }
+.task-progress ul:empty { margin: 0; }
+#task-progress-error { margin: 6px 0 0; font-size: .875rem; color: #85203e; }
+.task-progress h2 { margin: 0; font-size: 1rem; }
+.task-progress ul { margin: 6px 0 0; padding: 0; list-style: none; }
+.task-progress-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding-block: 8px;
+}
+.task-progress-row:last-child { padding-bottom: 0; }
+.task-progress-row + .task-progress-row { border-top: 1px solid var(--line); }
+.task-progress-state {
+  display: inline-flex; align-items: center; gap: 6px; flex: none;
+  border-radius: 999px; padding: 2px 9px; font-size: .85rem; font-weight: 650;
+  background: #fff1bf; color: #674700;
+}
+.task-progress-state::before {
+  content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+}
+[data-status="running"] > .task-progress-state { background: var(--blue-soft); color: #2146a3; }
+[data-status="running"] > .task-progress-state::before {
+  width: 10px; height: 10px; background: transparent;
+  border: 2px solid currentColor; border-right-color: transparent;
+  animation: spin .8s linear 3;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-status="running"] > .task-progress-state::before { animation: none; }
+}
 .panel, #manual, .actions { margin-top: 12px; }
 .actions { justify-content: flex-start; flex-wrap: wrap; }
 #notice { position: sticky; top: 8px; z-index: 1; }

@@ -7,8 +7,8 @@
   <meta name="site-kind" content="software">
   <meta name="description" content="查看今日菜单、食材库存和做菜历史。">
   <title>家庭菜单</title>
-  <link rel="stylesheet" href="./h5/styles.css?v=h5-table-details-20261203">
-  <script type="module" src="./h5/app.js?v=h5-http-stock-20261207"></script>
+  <link rel="stylesheet" href="./h5/styles.css?v=h5-task-restore-20261210">
+  <script type="module" src="./h5/app.js?v=h5-task-restore-20261210"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -26,8 +26,23 @@
     <p id="notice" role="status" aria-live="polite" hidden></p>
     <section id="today" aria-labelledby="today-title">
       <div class="heading today-heading" data-enter>
-        <div><time id="menu-date" class="muted"></time><h1 id="today-title">今天吃什么</h1></div>
+        <div><time id="menu-date" class="muted"></time><h1 id="today-title" tabindex="-1">今天吃什么</h1></div>
         <span class="servings">3 人份</span>
+      </div>
+      <button id="task-progress-show" class="secondary" type="button" aria-controls="task-progress" hidden>显示后台任务</button>
+      <div id="task-progress" class="card task-progress" hidden>
+        <div class="task-progress-heading">
+          <h2 id="task-progress-title">后台任务</h2>
+          <div class="task-progress-actions">
+            <button id="task-progress-refresh" class="secondary" type="button">刷新进度</button>
+            <button id="task-progress-hide" class="secondary" type="button">隐藏</button>
+          </div>
+        </div>
+        <p id="task-progress-error" role="status" hidden>刷新失败，请重试</p>
+        <div role="status">
+          <p id="task-progress-result" hidden></p>
+          <ul id="task-progress-list" aria-labelledby="task-progress-title"></ul>
+        </div>
       </div>
       <div id="menu" aria-live="polite">正在读取菜单…</div>
     </section>
