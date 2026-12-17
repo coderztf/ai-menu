@@ -48,9 +48,10 @@ def seed(database):
             """, (code, name, minutes, encode(steps))).fetchone()
             if row is not None:
                 conn.executemany("""
-                    INSERT INTO recipe_ingredient(recipe_id,ingredient_id,amount_hint,accepts_low)
-                    VALUES (?,?,?,?)
-                """, ((row[0], ids[item], amount, low) for item, amount, low in ingredients))
+                    INSERT INTO recipe_ingredient(recipe_id,ingredient_id,amount_hint,accepts_low,role)
+                    VALUES (?,?,?,?,?)
+                """, ((row[0], ids[item], amount, low, "supporting" if item in ("garlic", "salt") else "main")
+                      for item, amount, low in ingredients))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import json
 import logging
 import os
+import unicodedata
 from pathlib import Path
 from .paths import DEFAULT_AI_CONFIG
 
@@ -76,11 +77,18 @@ class ChatRecipeGenerator:
             "你负责给三人家庭设计家常菜。仅用输入清单中的食材代码，"
             "可假设有水和普通食用油。只返回 JSON 对象，格式为 "
             '{"recipes":[{"name":"菜名","kind":"dish","minutes":15,"instructions":["步骤"],'
-            '"ingredients":[{"code":"清单中的代码","amount_hint":"三人份用量"}]}]}。'
+            '"ingredients":[{"code":"清单中的代码","amount_hint":"三人份用量","role":"main 或 supporting"}]}]}。'
             "提供最多八道不同的菜，覆盖含肉菜、纯素菜和蛋菜，排除汤、主食和已有菜名。候选应能组成至少一道纯素、最多两道荤菜的三菜菜单。"
             "不要使用用完或未录入食材。少量食材只可少量配菜，"
             "后端第一版会保守排除用到少量食材的菜，优先用充足和常备食材。"
-            "所有烹饪中用到的受限食材必须列在 ingredients 中。"
+            "候选应能组成三道用料完全不重复的菜。同一套中任一食材代码最多出现在一道菜，"
+            "包括主材、辅料和盐或大蒜等调味料。每道菜实际使用的这些食材均须列在 ingredients 中。"
+            "若无法满足，给出可行候选，不要通过漏写用料制造合规组合。"
+            "role 为 main（主体或共同主材）或 supporting（调味、辅料、点缀）。"
+            "标记为 seasoning_only 的大蒜、生姜、大葱、盐等食材只能作调味或辅料，"
+            "不要生成以其中任何食材为主材或共同主材的菜。"
+            "标记为 egg_needs_other_main 的鸡蛋可作共同主材，但每道蛋菜必须另有至少一种非鸡蛋、"
+            "非葱姜蒜和盐的 main 食材，例如番茄炒蛋的番茄。辅料不能充当主材。"
         )
         return self.complete(
             instructions, {"ingredients": ingredients, "exclude": excluded_names},
@@ -170,10 +178,37 @@ class ChatRecipeGenerator:
             raise RecipeAIError("Model response could not be decoded") from error
 
 
-def validate_candidates(data, available_codes, excluded_names):
+def recipe_name_key(name):
+    return unicodedata.normalize("NFKC", name).strip().casefold()
+
+
+SEASONING_NAMES = frozenset({
+    "盐", "食盐", "海盐", "粗盐", "细盐", "精盐", "岩盐", "加碘盐", "无碘盐",
+    "大蒜", "蒜", "蒜头", "蒜瓣", "蒜末", "蒜泥", "蒜蓉", "蒜片",
+    "生姜", "姜", "鲜姜", "老姜", "姜片", "姜丝", "姜末",
+    "大葱", "葱白", "葱段", "大葱段", "大葱丝",
+})
+
+
+def has_valid_main_ingredients(roles, seasoning_codes, egg_codes):
+    has_restricted_ingredient = False
+    has_eligible_main = False
+    for code, role in roles:
+        if code in seasoning_codes:
+            if role != "supporting":
+                return False
+            has_restricted_ingredient = True
+        elif code in egg_codes:
+            has_restricted_ingredient = True
+        elif role == "main":
+            has_eligible_main = True
+    return not has_restricted_ingredient or has_eligible_main
+
+
+def validate_candidates(data, available_codes, excluded_names, *, seasoning_codes=(), egg_codes=()):
     if not isinstance(data, dict) or not isinstance(data.get("recipes"), list):
         raise RecipeAIError("Missing recipe list")
-    names = {name.strip() for name in excluded_names}
+    names = {recipe_name_key(name) for name in excluded_names}
     valid = []
     for row in data["recipes"][:12]:
         if not isinstance(row, dict):
@@ -181,7 +216,7 @@ def validate_candidates(data, available_codes, excluded_names):
         name, minutes = row.get("name"), row.get("minutes")
         steps, ingredients = row.get("instructions"), row.get("ingredients")
         if (row.get("kind") != "dish" or not isinstance(name, str) or not name.strip() or len(name.strip()) > 100
-                or name.strip() in names or re.search(r"汤$|粥$|面条$|炒饭$|盖饭$|饺子$|馒头$", name.strip())
+                or recipe_name_key(name) in names or re.search(r"汤$|粥$|面条$|炒饭$|盖饭$|饺子$|馒头$", name.strip())
                 or type(minutes) is not int or not 1 <= minutes <= 180
                 or not isinstance(steps, list) or not 1 <= len(steps) <= 12
                 or any(not isinstance(step, str) or not step.strip() or len(step) > 400 for step in steps)
@@ -195,9 +230,13 @@ def validate_candidates(data, available_codes, excluded_names):
             if (not isinstance(code, str) or code not in available_codes or code in uses
                     or not isinstance(amount, str) or not amount.strip() or len(amount) > 80):
                 break
-            uses[code] = amount.strip()
+            role = item.get("role")
+            uses[code] = (amount.strip(), role if role in ("main", "supporting") else None)
         else:
-            names.add(name.strip())
+            roles = ((code, role) for code, (_, role) in uses.items())
+            if not has_valid_main_ingredients(roles, seasoning_codes, egg_codes):
+                continue
+            names.add(recipe_name_key(name))
             valid.append((name.strip(), minutes, [step.strip() for step in steps], uses))
     if data["recipes"] and not valid:
         raise RecipeAIError("No generated recipe passed validation", reason="invalid_candidates")

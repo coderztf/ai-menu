@@ -1,9 +1,8 @@
 """Deterministic recommendation for three-person household meals."""
 
-from collections import Counter
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Collection, Mapping
+from typing import Collection, Iterable, Mapping, TypeVar
 
 
 @dataclass(frozen=True)
@@ -41,6 +40,18 @@ def valid_menu_groups(dishes: Collection[set[str]]) -> bool:
     )
 
 
+IngredientKey = TypeVar("IngredientKey", int, str)
+
+
+def ingredients_are_disjoint(dishes: Iterable[set[IngredientKey]]) -> bool:
+    used: set[IngredientKey] = set()
+    for ingredients in dishes:
+        if used & ingredients:
+            return False
+        used.update(ingredients)
+    return True
+
+
 def recommend(
     catalog: Collection[Recipe],
     stock: Mapping[str, Stock],
@@ -74,6 +85,7 @@ def recommend(
             recipe,
             {item.code for item in tracked},
             groups,
+            {item.code for item in recipe.ingredients},
         )
 
     previous_ids = {recipe.id for recipe in current or ()}
@@ -91,14 +103,12 @@ def recommend(
         rows = [available[recipe_id] for recipe_id in ids]
         if not valid_menu_groups([row[2] for row in rows]):
             continue
-        usage = Counter(code for row in rows for code in row[1])
-        if any(count > 1 and stock[code].state == "low" for code, count in usage.items()):
+        if not ingredients_are_disjoint(row[3] for row in rows):
             continue
 
         score = sum(
             2 + 6 * stock[code].prioritize + 3 * (stock[code].state == "low")
-            - 2 * (count - 1)
-            for code, count in usage.items()
+            for row in rows for code in row[1]
         )
         score -= 3 * len(ids_set & recent)
         score -= sum(row[0].minutes for row in rows) // 60

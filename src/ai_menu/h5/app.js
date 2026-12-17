@@ -71,6 +71,9 @@ const errors = {
   MENU_JOB_NOT_FOUND: "找不到这次换菜任务，请刷新菜单后再试。",
   MENU_JOB_FAILED: "换菜任务处理失败，请重试。",
   IDEMPOTENCY_KEY_REUSED: "提交参数与原请求不同，请刷新后重试。",
+  SEASONING_RETAINED_DISH: "有保留菜品不符合主材要求，请换掉该菜或换整套。",
+  BLOCKED_RETAINED_DISH: "保留的菜里有你标记不爱吃的菜，请换掉该菜或换整套。",
+  OVERLAPPING_RETAINED_INGREDIENTS: "要保留的两道菜用了相同食材，请换掉其中一道或换整套。",
   NO_ALTERNATIVE: "当前库存下没有其他合适的组合。",
   STOCK_VERSION_CONFLICT: "库存已更新，请刷新后重新确认。",
   MENU_REVISION_CONFLICT: "菜单已更新，请刷新后重新操作。",
@@ -498,6 +501,48 @@ async function replace(scope, slot) {
   showTaskResult(scope === "one" ? "已换一道菜。" : "已更换整套菜单。", job.job_id);
 }
 
+let dishBlocklistRequest = 0;
+
+function renderDishBlocklist(names) {
+  const list = get("dish-blocklist-names");
+  const restoreFocus = list.contains(document.activeElement);
+  list.replaceChildren();
+  for (const name of names) {
+    const row = element("li");
+    const remove = button("移除", () => changeDishBlocklist(name, false), "secondary");
+    remove.setAttribute("aria-label", `从不爱吃的菜中移除「${name}」`);
+    row.append(element("span", name), remove);
+    list.append(row);
+  }
+  if (restoreFocus) get("dish-blocklist").querySelector("summary").focus();
+  get("dish-blocklist-status").textContent = names.length ? "" : "还没有标记不爱吃的菜。";
+}
+
+async function loadDishBlocklist() {
+  const request = ++dishBlocklistRequest;
+  const status = get("dish-blocklist-status");
+  status.textContent = "正在读取不爱吃的菜…";
+  try {
+    const { names } = await api("/dish-blocklist");
+    if (request === dishBlocklistRequest) renderDishBlocklist(names);
+  } catch {
+    if (request === dishBlocklistRequest) status.textContent = "不爱吃的菜读取失败，请重新展开后重试。";
+  }
+}
+
+async function changeDishBlocklist(name, blocked) {
+  const { names } = await api("/dish-blocklist", { name, blocked });
+  dishBlocklistRequest++;
+  renderDishBlocklist(names);
+  notice(blocked ? `已将「${name}」标记为不爱吃。` : `已从不爱吃的菜中移除「${name}」。`);
+}
+
+function stopRecommendingButton(name) {
+  const control = button("不再推荐", () => changeDishBlocklist(name, true), "secondary");
+  control.setAttribute("aria-label", `不再推荐「${name}」`);
+  return control;
+}
+
 function dishCard(dish) {
   const card = element("article", undefined, "dish-card");
   const heading = element("div", undefined, "dish-heading");
@@ -512,11 +557,14 @@ function dishCard(dish) {
   details.append(ingredients, steps);
   if (dish.ingredients.length) card.append(ingredientStrip(dish.ingredients, 3));
   card.append(details);
+  const actions = element("div", undefined, "dish-actions");
   if (menu.status === "ready") {
     const replaceDish = button("换这道", () => replace("one", dish.slot), "secondary");
     replaceDish.setAttribute("aria-label", `换掉「${dish.name}」`);
-    card.append(replaceDish);
+    actions.append(replaceDish);
   }
+  actions.append(stopRecommendingButton(dish.name));
+  card.append(actions);
   return card;
 }
 
@@ -531,6 +579,11 @@ function renderMenu() {
     const names = new Map(inventory.items.map((item) => [item.ingredient.id, item.ingredient.name]));
     const missing = menu.diagnostics?.unavailable_ingredient_ids.map((id) => names.get(id)).filter(Boolean);
     const panel = element("div", undefined, "panel");
+    if (menu.diagnostics?.reason === "overlapping_ingredients") {
+      panel.append(element("h2", "上次生成时找不到食材互不重复的三道菜"));
+      target.append(panel);
+      return;
+    }
     panel.append(element("h2", "上次生成时库存凑不齐三道菜"),
                  element("p", missing?.length ? "可补录：" + missing.join("、") : "可到食材库存补录食材。", "muted"));
     const link = element("a", "录入库存");
@@ -648,6 +701,19 @@ function renderCooking(trigger) {
   else panel.scrollIntoView({ block: "nearest" });
 }
 
+function historyDishPreferences(dishes) {
+  const details = element("details", undefined, "history-dish-preferences");
+  details.append(element("summary", "标记不爱吃的菜"));
+  const list = element("ul", undefined, "dish-preference-list");
+  for (const name of new Set(dishes.map((dish) => dish.name))) {
+    const row = element("li");
+    row.append(element("span", name), stopRecommendingButton(name));
+    list.append(row);
+  }
+  details.append(list);
+  return details;
+}
+
 async function loadHistory(append = false) {
   const history = await api("/cooking-history" + (append ? "?before=" + encodeURIComponent(historyCursor) : ""));
   const target = get("history-list");
@@ -661,6 +727,7 @@ async function loadHistory(append = false) {
     details.append(element("h2", entry.dishes.map((dish) => dish.name).join("、")));
     const ingredients = entry.dishes.flatMap((dish) => dish.ingredients);
     if (ingredients.length) details.append(ingredientStrip(ingredients, 4));
+    if (entry.dishes.length) details.append(historyDishPreferences(entry.dishes));
     row.append(date, details);
     target.append(row);
   }
@@ -831,6 +898,10 @@ get("image-progress-show").addEventListener("click", () => {
   imageProgressCollapsed = false;
   updateImageProgressVisibility();
   get("image-progress-hide").focus();
+});
+
+get("dish-blocklist").addEventListener("toggle", (event) => {
+  if (event.currentTarget.open) void loadDishBlocklist();
 });
 
 get("stock-search").addEventListener("input", resetStockFilter);

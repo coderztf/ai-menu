@@ -1,6 +1,6 @@
 """Transactional daily menus and cooking history."""
 
-from collections import Counter
+from collections import defaultdict
 from itertools import combinations
 from datetime import date, datetime, timedelta
 from hashlib import sha256
@@ -10,8 +10,11 @@ from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from .inventory_service import InventoryError, InventoryService, encode
-from .recipe_ai import RecipeAIError, validate_candidates, validate_supplements
-from .recommender import Recipe, Requirement, Stock, recommend, valid_menu_groups
+from .recipe_ai import (
+    SEASONING_NAMES, RecipeAIError, has_valid_main_ingredients, recipe_name_key,
+    validate_candidates, validate_supplements,
+)
+from .recommender import Recipe, Requirement, Stock, ingredients_are_disjoint, recommend, valid_menu_groups
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 
@@ -28,6 +31,27 @@ class MenuService(InventoryService):
         self.require_model = require_model
         self.clock = clock
         self.generator = generator
+
+    @staticmethod
+    def _blocked_dishes(conn):
+        return dict(conn.execute("SELECT name_key, name FROM dish_blocklist ORDER BY name_key"))
+
+    def get_dish_blocklist(self):
+        with self.transaction() as conn:
+            return {"names": list(self._blocked_dishes(conn).values())}
+
+    def set_dish_blocked(self, name, blocked):
+        name = name.strip()
+        key = recipe_name_key(name)
+        if not key or len(name) > 100:
+            raise InventoryError("INVALID_INPUT", field="name")
+        with self.transaction(write=True) as conn:
+            if blocked:
+                conn.execute("INSERT INTO dish_blocklist (name_key, name) VALUES (?, ?) "
+                             "ON CONFLICT (name_key) DO NOTHING", (key, name))
+            else:
+                conn.execute("DELETE FROM dish_blocklist WHERE name_key=?", (key,))
+            return {"names": list(self._blocked_dishes(conn).values())}
 
     @staticmethod
     def _dishes(conn, day):
@@ -59,15 +83,46 @@ class MenuService(InventoryService):
             return self._menu(conn, self.clock().isoformat())
 
     @staticmethod
-    def _catalog(conn, selected_ids=None):
+    def _restricted_ingredient_codes(conn):
+        seasoning_codes, egg_codes = set(), set()
+        for code, name in conn.execute("""
+            SELECT code,name FROM ingredient
+            UNION ALL
+            SELECT i.code,a.alias FROM ingredient_alias a JOIN ingredient i ON i.id=a.ingredient_id
+        """):
+            name_key = recipe_name_key(name)
+            if name_key in SEASONING_NAMES:
+                seasoning_codes.add(code)
+            if code == "egg" or name_key in ("鸡蛋", "鸡卵", "土鸡蛋"):
+                egg_codes.add(code)
+        return seasoning_codes, egg_codes
+
+    @classmethod
+    def _recipes_without_valid_main(cls, conn):
+        seasoning_codes, egg_codes = cls._restricted_ingredient_codes(conn)
+        roles = defaultdict(list)
+        for recipe_id, code, role in conn.execute("""
+            SELECT ri.recipe_id,i.code,ri.role
+            FROM recipe_ingredient ri JOIN ingredient i ON i.id=ri.ingredient_id
+        """):
+            roles[recipe_id].append((code, role))
+        return {
+            recipe_id for recipe_id, uses in roles.items()
+            if not has_valid_main_ingredients(uses, seasoning_codes, egg_codes)
+        }
+
+    @classmethod
+    def _catalog(cls, conn, selected_ids=None):
         recipes = {}
         if selected_ids is None:
             predicate, arguments = "active=1", ()
         else:
             arguments = tuple(selected_ids)
             predicate = "id IN (" + ",".join("?" for _ in arguments) + ")" if arguments else "0"
+        restricted = cls._recipes_without_valid_main(conn)
         for row in conn.execute(f"SELECT * FROM recipe WHERE {predicate} ORDER BY id", arguments):
-            recipes[row["id"]] = (row, [], [])
+            if row["id"] not in restricted:
+                recipes[row["id"]] = (row, [], [])
         for row in conn.execute("""
             SELECT ri.*, i.code, i.name, i.stock_policy, i.food_group
             FROM recipe_ingredient ri JOIN ingredient i ON i.id=ri.ingredient_id
@@ -93,12 +148,15 @@ class MenuService(InventoryService):
         return catalog, snapshots
 
     def _recommend(self, conn, day, menu, action, payload, generated=None, supplements=()):
+        blocked = self._blocked_dishes(conn)
         generated_ids = []
         allowed = None
         if generated is not None:
+            generated = [candidate for candidate in generated if recipe_name_key(candidate[0]) not in blocked]
             generated_ids = self._save_candidates(conn, generated)
             allowed = generated_ids + [dish["recipe_id"] for dish in menu["dishes"] if action == "replace"]
         catalog, snapshots = self._catalog(conn, allowed)
+        catalog = [recipe for recipe in catalog if recipe_name_key(recipe.name) not in blocked]
         stock = {item["ingredient"]["code"]: Stock(item["state"], item["prioritize"])
                  for item in self._snapshot(conn)["items"] if item["state"] is not None}
         stock.update({item["code"]: Stock("enough") for item in supplements})
@@ -159,9 +217,10 @@ class MenuService(InventoryService):
                 VALUES (?,?,'dish',?,?,0) RETURNING id
             """, ("ai_" + uuid4().hex, name, minutes, encode(steps))).fetchone()[0]
             conn.executemany("""
-                INSERT INTO recipe_ingredient(recipe_id,ingredient_id,amount_hint)
-                VALUES (?,?,?)
-            """, ((recipe_id, ingredient_ids[code], amount) for code, amount in uses.items()))
+                INSERT INTO recipe_ingredient(recipe_id,ingredient_id,amount_hint,role)
+                VALUES (?,?,?,?)
+            """, ((recipe_id, ingredient_ids[code], amount, role)
+                  for code, (amount, role) in uses.items()))
             recipe_ids.append(recipe_id)
         return recipe_ids
 
@@ -173,30 +232,29 @@ class MenuService(InventoryService):
                 continue
             groups = {item.group for item in recipe.ingredients}
             affected = set()
-            low = set()
             for item, detail in zip(recipe.ingredients, snapshots[recipe.id]["ingredients"], strict=True):
                 if not item.tracked:
                     continue
                 state = stock.get(item.code, Stock("empty")).state
                 if state == "empty" or (state == "low" and not item.accepts_low):
                     affected.add(detail["ingredient_id"])
-                if state == "low":
-                    low.add(item.code)
-            dishes.append((recipe.id, groups, affected, low))
+            dishes.append((recipe.id, groups, affected, {item.code for item in recipe.ingredients}))
 
         best = None
         unavailable = []
+        has_balanced_combo = False
         for combo in combinations(dishes, 3):
             if not valid_menu_groups([dish[1] for dish in combo]):
                 continue
+            has_balanced_combo = True
+            if not ingredients_are_disjoint(dish[3] for dish in combo):
+                continue
             affected = set().union(*(dish[2] for dish in combo))
-            conflicts = sum(count > 1 for count in Counter(
-                code for dish in combo for code in dish[3]
-            ).values())
-            key = (len(affected), conflicts, tuple(dish[0] for dish in combo))
+            key = (len(affected), tuple(dish[0] for dish in combo))
             if best is None or key < best:
                 best, unavailable = key, sorted(affected)
-        return {"reason": "no_feasible_menu", "unavailable_ingredient_ids": unavailable}
+        reason = "overlapping_ingredients" if best is None and has_balanced_combo else "no_feasible_menu"
+        return {"reason": reason, "unavailable_ingredient_ids": unavailable}
 
     def _cook(self, conn, menu, payload):
         day = menu["menu_date"]
@@ -264,6 +322,21 @@ class MenuService(InventoryService):
             if payload["stock_version"] != menu["current_stock_version"]:
                 raise InventoryError("STOCK_VERSION_CONFLICT", stock_version=menu["current_stock_version"])
 
+        if action == "replace" and payload.get("slot") is not None:
+            retained = [dish for dish in menu["dishes"] if dish["slot"] != payload["slot"]]
+            if not ingredients_are_disjoint(
+                {item["ingredient_id"] for item in dish["ingredients"]} for dish in retained
+            ):
+                raise InventoryError("OVERLAPPING_RETAINED_INGREDIENTS")
+            blocked = self._blocked_dishes(conn)
+            names = [dish["name"] for dish in retained if recipe_name_key(dish["name"]) in blocked]
+            if names:
+                raise InventoryError("BLOCKED_RETAINED_DISH", names=names)
+            restricted = self._recipes_without_valid_main(conn)
+            names = [dish["name"] for dish in retained if dish["recipe_id"] in restricted]
+            if names:
+                raise InventoryError("SEASONING_RETAINED_DISH", names=names)
+
         return menu, None
 
     @staticmethod
@@ -322,7 +395,12 @@ class MenuService(InventoryService):
                         WHERE i.stock_policy='tracked'
                         ORDER BY i.id
                     """)]
-                    excluded = [dish["name"] for dish in menu["dishes"]] if action == "replace" else []
+                    exclusions = self._blocked_dishes(conn)
+                    if action == "replace":
+                        for dish in menu["dishes"]:
+                            exclusions.setdefault(recipe_name_key(dish["name"]), dish["name"])
+                    excluded = list(exclusions.values())
+                    seasoning_codes, egg_codes = self._restricted_ingredient_codes(conn)
                     basis_version = menu["current_stock_version"]
             if basis_version is not None:
                 try:
@@ -346,10 +424,18 @@ class MenuService(InventoryService):
                             raise RecipeAIError(
                                 "No valid supplement ingredient was returned", reason="supplement_unavailable"
                             )
-                    codes = {item["code"] for item in ingredients}
+                    model_ingredients = [
+                        dict(item) for item in ingredients + supplements
+                    ]
+                    for item in model_ingredients:
+                        if item["code"] in seasoning_codes:
+                            item["seasoning_only"] = True
+                        if item["code"] in egg_codes:
+                            item["egg_needs_other_main"] = True
                     generated = validate_candidates(
-                        self.generator.generate(ingredients + supplements, excluded),
-                        codes | {item["code"] for item in supplements}, excluded,
+                        self.generator.generate(model_ingredients, excluded),
+                        {item["code"] for item in model_ingredients}, excluded,
+                        seasoning_codes=seasoning_codes, egg_codes=egg_codes,
                     )
                 except RecipeAIError as error:
                     raise self._recipe_error(action, error.reason, error.upstream_status) from error

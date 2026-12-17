@@ -93,3 +93,18 @@ python3 -m venv .venv
 - 通过。 `node /tmp/menu-stock-notice-test.cjs` 使用模拟 DOM 和 API 验证保存、删除、无变化、冲突、重载、库存不足、已做菜单及首次生成。库存版本从 7 升至 8 时保留菜单库存版本 7 和修订号 4，显示提示，生成请求数为 0。读到基于版本 8 的菜单时清除提示。
 - 通过。 `node /tmp/menu-task-restore-controls-test.cjs` 和 `node /tmp/menu-image-controls-test.cjs` 回归了今日菜单后台任务和库存生图任务交互。JavaScript 语法和差异检查通过。
 - 待验证。真实浏览器中的提示呈现及使用实际服务的端到端操作。
+
+## 同套推荐菜品用料去重计划
+
+- 更新 LLM 候选提示，要求给出能组成三道用料互不重叠的候选。后端推荐与不足诊断共用用料重叠判定，比较全部已登记用料代码，保留其余库存与荤素约束。
+- 在服务层处理单换保留槽冲突，并更新前端明确信息。前端涉及提示文案时使用 taste-skill。无需数据库迁移。内置示例菜谱普遍共用盐或大蒜，按新规则可能选不出三道。本地验收使用具有独立用料的候选，另验证现有内置组合不足时的反馈。
+- 用可控模型和服务测试覆盖充足库存共用、别名、调味料、三套用料不交叠、首次与定时生成、整换、单换与失败持久化。独立预期为三道菜的用料集合两两交集均为空；两套菜只要都列了盐，交集便至少含盐，不能同时出现在最终菜单中。
+- 由新验收 Agent 对固定快照独立检查上述组合、单换保留槽、失败后重读和库存不足诊断。
+
+### 同套推荐菜品用料去重验收记录
+
+- 主验收通过。 `.venv/bin/python -m unittest discover -s tests -q` 41/41。覆盖共用充足主材、仅共用盐、无交集组合、同一食材不同显示名、单换保留槽失败后重读、首次与定时生成、整换及本地候选的重叠诊断。
+- 本地做菜流程测试改用用料互不重叠的夹具，另独立验证内置菜谱无法组成无重复菜单。补充食材做菜测试改为从不含该补充项的菜发起确认，避免确认请求重复提交同一食材 ID。全套旧 422 用例现已通过。
+- 前端模拟验证用料重叠时仅展示原因，普通库存不足保留录入入口。任务与推荐偏好模拟、taste-skill 文案（0 FAIL、0 WARN）、JavaScript 语法及差异检查通过。
+- 独立验收通过。固定快照 SHA-256 为 `7219826689f2b7acd9580774c40bbc9980e57848d9daa66bc0ff1a278d678409`。在解包目录使用 Python 3.13.7，以 `PYTHONPATH=src:tests` 运行 `python -m unittest discover -s tests`，41/41。将 `/tmp/disjoint-recipes.QoQeyp` 追加到模块路径，运行 `python -m unittest acceptance_probe.Independent.test_conflicting_main_salt_and_successful_all_swap acceptance_probe.Independent.test_prompt_transmitted`，2/2。通过模拟 HTTP 验证去重规则进入模型请求，受控结果覆盖首次、定时、整换和单换失败后的菜单保留。
+- 待验证。尚未调用真实模型或部署到现用服务。
