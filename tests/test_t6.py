@@ -45,16 +45,25 @@ class LocalH5Test(unittest.TestCase):
                 conn.executescript(schema.read_text())
                 conn.executescript((schema.parents[1] / "migrations" / "0002_archive_ingredient.sql").read_text())
                 conn.executescript((schema.parents[1] / "migrations" / "0003_menu_supplements.sql").read_text())
+                conn.executescript((schema.parents[1] / "migrations" / "0005_dish_blocklist.sql").read_text())
+                conn.executescript((schema.parents[1] / "migrations" / "0006_recipe_ingredient_role.sql").read_text())
+                conn.executescript((schema.parents[1] / "migrations" / "0007_salt_as_supporting.sql").read_text())
+                conn.executescript((schema.parents[1] / "migrations" / "0008_builtin_main_ingredients.sql").read_text())
                 ids = dict(conn.execute("SELECT code,id FROM ingredient"))
             finally:
                 conn.close()
             seed(database)
+            # Keep disjoint fixture dishes for the scheduled cooking flow.
+            with service.transaction(write=True) as conn:
+                conn.execute("DELETE FROM recipe_ingredient WHERE ingredient_id IN "
+                             "(SELECT id FROM ingredient WHERE code IN ('garlic', 'salt'))")
 
-            service.confirm(0, [StockPatch(ids["lettuce"], "enough")], uuid4())
+            service.confirm(0, [StockPatch(ids[code], "enough") for code in ("lettuce", "tomato")], uuid4())
             self.assertIsNone(generate_if_due(service, before))
             self.assertEqual(service.get_today()["status"], "not_generated")
             menu = generate_if_due(service, due)
             self.assertEqual(menu["status"], "ready")
+            self.assertNotIn("蒸水蛋", {dish["name"] for dish in menu["dishes"]})
             self.assertEqual(generate_if_due(service, due.replace(hour=8)), menu)
             self.assertEqual(service.get_inventory()["stock_version"], 1)
             dish = next(dish for dish in menu["dishes"] if all(

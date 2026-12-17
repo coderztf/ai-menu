@@ -12,14 +12,15 @@ LETTUCE = Requirement("lettuce", accepts_low=True)
 CHICKEN = Requirement("chicken", "meat")
 BEEF = Requirement("beef", "meat")
 LAMB = Requirement("lamb", "meat")
+SALT = Requirement("salt", tracked=False)
 LARD = Requirement("lard", "other_animal", tracked=False)
 
 PORK_DISH = Recipe(1, "蒜香肉片", 15, (PORK, GARLIC))
 EGG_DISH = Recipe(2, "蒸蛋", 15, (EGG,))
-TOMATO_DISH = Recipe(3, "蒜拌番茄", 8, (TOMATO, GARLIC))
+TOMATO_DISH = Recipe(3, "蒜拌番茄", 8, (TOMATO,))
 EGG_TOMATO = Recipe(4, "番茄炒蛋", 10, (EGG, TOMATO))
-POTATO_DISH = Recipe(5, "蒜炒土豆丝", 12, (POTATO, GARLIC))
-LETTUCE_DISH = Recipe(6, "蒜蓉生菜", 10, (LETTUCE, GARLIC))
+POTATO_DISH = Recipe(5, "蒜炒土豆丝", 12, (POTATO,))
+LETTUCE_DISH = Recipe(6, "蒜蓉生菜", 10, (LETTUCE,))
 CHICKEN_DISH = Recipe(7, "土豆炖鸡", 25, (CHICKEN, POTATO))
 BEEF_DISH = Recipe(8, "番茄牛肉", 25, (BEEF, TOMATO))
 LAMB_DISH = Recipe(9, "蒜香羊肉", 20, (LAMB, GARLIC))
@@ -35,7 +36,7 @@ BASE_MENU = (PORK_DISH, EGG_DISH, TOMATO_DISH)
 
 class RecommendTest(unittest.TestCase):
     def test_three_meat_dishes_are_rejected_on_generate_and_replace(self):
-        wings = Recipe(13, "蒜香焖鸡翅", 20, (Requirement("wings", "meat"), GARLIC))
+        wings = Recipe(13, "蒜香焖鸡翅", 20, (Requirement("wings", "meat"),))
         three_meats = (PORK_DISH, wings, BEEF_DISH)
         stock = {code: Stock("enough") for code in ("wings", "beef", "tomato")}
         self.assertIsNone(recommend(three_meats, stock))
@@ -68,9 +69,20 @@ class RecommendTest(unittest.TestCase):
         self.assertIsNone(recommend((PORK_DISH, TOMATO_DISH, EGG_TOMATO), {
             "tomato": Stock("low"),
         }))
-        self.assertIsNotNone(recommend((PORK_DISH, TOMATO_DISH, EGG_TOMATO), {
+        self.assertIsNone(recommend((PORK_DISH, TOMATO_DISH, EGG_TOMATO), {
             "tomato": Stock("enough"),
         }))
+
+    def test_shared_seasoning_and_main_ingredients_are_rejected(self):
+        pork = Recipe(21, "家常肉片", 10, (PORK, SALT))
+        greens = Recipe(22, "盐炒生菜", 10, (LETTUCE, SALT))
+        plain_greens = Recipe(23, "生菜", 10, (LETTUCE,))
+        tomato_egg = Recipe(24, "番茄炒蛋", 10, (EGG, TOMATO))
+        stock = {"lettuce": Stock("enough"), "tomato": Stock("enough")}
+        self.assertIsNone(recommend((pork, greens, tomato_egg), stock))
+        self.assertEqual(recommend((pork, greens, plain_greens, tomato_egg), stock),
+                         (pork, plain_greens, tomato_egg))
+        self.assertIsNone(recommend((pork, TOMATO_DISH, tomato_egg), stock))
 
     def test_menu_04_priority_history_ties_and_input_preservation(self):
         catalog = BASE_MENU + (LETTUCE_DISH,)

@@ -38,10 +38,11 @@ class SupplementModelStub(InventoryModelStub):
             return {
                 "name": name, "kind": "dish", "minutes": 10,
                 "instructions": ["烹调至熟。"],
-                "ingredients": [{"code": code, "amount_hint": "三人份"} for code in codes],
+                "ingredients": [{"code": code, "amount_hint": "三人份",
+                                 "role": "supporting" if code == "garlic" else "main"} for code in codes],
             }
         return {"recipes": [
-            recipe("牛肉炒蛋", ["beef", "egg"]),
+            recipe("清炒牛肉", ["beef"]),
             recipe("番茄炒蛋新", ["tomato", "egg"]),
             recipe("生菜蒜香", ["lettuce", "garlic"]),
         ]}
@@ -62,8 +63,16 @@ class MenuAPITest(unittest.TestCase):
             conn.executescript(schema.read_text())
             conn.executescript((schema.parents[1] / "migrations" / "0002_archive_ingredient.sql").read_text())
             conn.executescript((schema.parents[1] / "migrations" / "0003_menu_supplements.sql").read_text())
+            conn.executescript((schema.parents[1] / "migrations" / "0005_dish_blocklist.sql").read_text())
+            conn.executescript((schema.parents[1] / "migrations" / "0006_recipe_ingredient_role.sql").read_text())
+            conn.executescript((schema.parents[1] / "migrations" / "0007_salt_as_supporting.sql").read_text())
+            conn.executescript((schema.parents[1] / "migrations" / "0008_builtin_main_ingredients.sql").read_text())
         seed(self.database)
         seed(self.database)
+        # Use independent main ingredients for the menu and cooking flow fixtures.
+        with self.store.transaction(write=True) as conn:
+            conn.execute("DELETE FROM recipe_ingredient WHERE ingredient_id IN "
+                         "(SELECT id FROM ingredient WHERE code IN ('garlic', 'salt'))")
         self.client = self.enterContext(TestClient(create_app(self.database, lambda: self.day,
                                                             recipe_generator=InventoryModelStub(), require_model=False)))
         self.base = "/menu/api/v1"
@@ -152,7 +161,9 @@ class MenuAPITest(unittest.TestCase):
             "X-Menu-Date": "2026-11-16", "Idempotency-Key": str(uuid4()),
         }).json()
         supplement = menu["supplemental_ingredients"][0]
-        dish = menu["dishes"][0]
+        dish = next(dish for dish in menu["dishes"] if all(
+            ingredient["ingredient_id"] != supplement["ingredient_id"] for ingredient in dish["ingredients"]
+        ))
         tracked = [item["ingredient_id"] for item in dish["ingredients"]
                    if item["stock_policy"] == "tracked"]
         body = {

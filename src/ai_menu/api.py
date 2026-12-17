@@ -38,6 +38,15 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class DishBlockInput(Input):
+    name: str = Field(min_length=1, max_length=100)
+    blocked: bool = Field(strict=True)
+
+
+class DishBlocklist(BaseModel):
+    names: list[str]
+
+
 class ParseInput(Input):
     text: str = Field(min_length=1, max_length=500)
 
@@ -160,7 +169,7 @@ class SupplementalIngredient(BaseModel):
 
 
 class Diagnostics(BaseModel):
-    reason: Literal["no_feasible_menu"]
+    reason: Literal["no_feasible_menu", "overlapping_ingredients"]
     unavailable_ingredient_ids: list[int]
 
 
@@ -395,6 +404,14 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
     @router.post("/api/v1/inventory/confirm", response_model=Inventory)
     def update_inventory(body: StockConfirmation, key: Key):
         return service.confirm(body.stock_version, [StockPatch(**item.model_dump()) for item in body.items], key)
+
+    @router.get("/api/v1/dish-blocklist", response_model=DishBlocklist)
+    def dish_blocklist():
+        return service.get_dish_blocklist()
+
+    @router.post("/api/v1/dish-blocklist", response_model=DishBlocklist)
+    def change_dish_blocklist(body: DishBlockInput):
+        return service.set_dish_blocked(body.name, body.blocked)
 
     @router.get("/api/v1/menus/today", response_model=Menu)
     def menu():

@@ -7,8 +7,8 @@
   <meta name="site-kind" content="software">
   <meta name="description" content="查看今日菜单、食材库存和做菜历史。">
   <title>家庭菜单</title>
-  <link rel="stylesheet" href="./h5/styles.css?v=h5-task-spinner-20261210">
-  <script type="module" src="./h5/app.js?v=h5-ingredient-classification-20261210"></script>
+  <link rel="stylesheet" href="./h5/styles.css?v=h5-stop-recommending-20261211">
+  <script type="module" src="./h5/app.js?v=h5-disjoint-ingredients-20261211"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -109,6 +109,11 @@
     </section>
     <section id="history" aria-labelledby="history-title" hidden>
       <div class="heading"><h1 id="history-title">做菜历史</h1></div>
+      <details id="dish-blocklist" class="card">
+        <summary>不爱吃的菜</summary>
+        <p id="dish-blocklist-status" role="status"></p>
+        <ul id="dish-blocklist-names"></ul>
+      </details>
       <div id="history-list"></div>
       <button id="more-history" type="button" class="secondary" hidden>加载更多</button>
     </section>

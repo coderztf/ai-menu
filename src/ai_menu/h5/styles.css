@@ -50,6 +50,16 @@ h3 { font-size: 1.1rem; }
   border: 1px solid var(--line); background: var(--surface); padding: 15px; border-radius: 12px;
 }
 .card { min-width: 0; }
+#dish-blocklist { margin-bottom: 16px; }
+#dish-blocklist summary, .history-dish-preferences summary { cursor: pointer; min-height: 44px; align-content: center; }
+#dish-blocklist-status:empty, #dish-blocklist-names:empty { display: none; }
+#dish-blocklist-names, .dish-preference-list { padding: 0; list-style: none; }
+#dish-blocklist-names li, .dish-preference-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+#dish-blocklist-names li + li, .dish-preference-list li + li { margin-top: 8px; }
+.history-dish-preferences { margin-top: 8px; }
+.dish-preference-list span { overflow-wrap: anywhere; }
+#dish-blocklist button, .dish-preference-list button, .dish-actions button { min-height: 44px; }
+.dish-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 #task-progress-show, #image-progress-show { margin-bottom: 16px; color: #185940; border-color: #74a491; background: #def2e9; }
 #task-progress, #image-progress {
   margin-bottom: 16px; background: #def2e9; border-color: #99c5b3;
