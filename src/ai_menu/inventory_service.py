@@ -98,9 +98,9 @@ class InventoryService:
                 SELECT name, id FROM ingredient
                 UNION ALL SELECT alias, ingredient_id FROM ingredient_alias
             """))
-            tracked = {row[0] for row in conn.execute(
-                "SELECT id FROM ingredient WHERE stock_policy='tracked'"
-            )}
+            tracked = dict(conn.execute(
+                "SELECT id,name FROM ingredient WHERE stock_policy='tracked'"
+            ))
 
         if self.inventory_parser is None:
             raise InventoryError("INVENTORY_AI_UNAVAILABLE", reason="not_configured")
@@ -145,7 +145,9 @@ class InventoryService:
                 items.append(asdict(entries[0][1]))
             else:
                 unresolved.extend({"text": name, "reason": "同一食材出现多次"} for name, _ in entries)
-        return {"stock_version": version, "items": items, "unresolved": unresolved}
+        names = {item["ingredient_id"]: tracked[item["ingredient_id"]]
+                 for item in items if item["ingredient_id"] is not None}
+        return {"stock_version": version, "items": items, "unresolved": unresolved, "ingredient_names": names}
 
     @staticmethod
     def _valid_name(name):

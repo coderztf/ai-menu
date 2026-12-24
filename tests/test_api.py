@@ -219,6 +219,8 @@ class MenuAPITest(unittest.TestCase):
         self.assertEqual(self.client.post(path, json=body, headers=key).json(), result.json())
         self.assertEqual(self.client.get(self.base + "/ingredients?q=番茄").json()["items"], [])
         self.assertEqual(self.client.post(path, json=body, headers={"Idempotency-Key": str(uuid4())}).status_code, 409)
+        parsed = self.client.post(self.base + "/inventory/parse", json={"text": "番茄很多，生菜充足"}).json()
+        self.assertEqual(parsed["ingredient_names"][str(ingredient_id)], "番茄")
         restored = self.stock("番茄很多，生菜充足")
         self.assertIn(ingredient_id, [i["ingredient"]["id"] for i in restored["items"]])
         pork = self.client.get(self.base + "/ingredients?q=猪肉").json()["items"][0]["id"]
