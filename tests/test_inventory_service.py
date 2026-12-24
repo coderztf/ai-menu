@@ -43,6 +43,7 @@ class InventoryServiceTest(unittest.TestCase):
                    ("牛肉", "empty", None, False), unresolved=("香菜",))
         preview = self.service.parse("买了一包鸡肉，还剩2个西红柿优先吃，没有牛肉，香菜")
         self.assertEqual(preview["unresolved"][0]["text"], "香菜")
+        self.assertEqual(preview["ingredient_names"][self.ids["tomato"]], "番茄")
         self.assertEqual(self.counts(), (0, 0, 0))
         patches = [StockPatch(**patch) for patch in preview["items"]]
         self.assertEqual(patches, [

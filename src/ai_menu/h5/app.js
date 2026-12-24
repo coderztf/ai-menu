@@ -409,20 +409,29 @@ async function saveStock(stockVersion, items) {
 function renderPreview(preview) {
   const panel = element("div", undefined, "panel");
   panel.append(element("h2", "确认库存变更"));
-  const names = new Map(inventory.items.map((item) => [item.ingredient.id, item.ingredient.name]));
-  const readers = preview.items.map((item) => {
+  const names = new Map((inventory?.items ?? []).map(({ ingredient }) => [ingredient.id, ingredient.name]));
+  const readers = [];
+  for (const item of preview.items) {
+    const isNew = item.ingredient_id == null;
+    const name = isNew ? item.ingredient_name
+      : preview.ingredient_names?.[item.ingredient_id] || names.get(item.ingredient_id);
+    if (!name?.trim()) {
+      panel.append(element("p", "有食材名称无法读取，请重新识别后再确认。", "error"));
+      get("preview").replaceChildren(panel);
+      return;
+    }
     const row = element("fieldset");
-    const newName = item.ingredient_name ? textInput(item.ingredient_name) : null;
+    const newName = isNew ? textInput(name) : null;
     if (newName) newName.maxLength = 40;
-    row.append(element("legend", newName ? "新增食材" : names.get(item.ingredient_id) || item.ingredient_id));
+    row.append(element("legend", isNew ? "新增食材" : name));
     if (newName) row.append(field("食材名称", newName));
     const read = stockEditor(row, item);
     panel.append(row);
-    return () => ({
+    readers.push(() => ({
       ...(newName ? { ingredient_name: newName.value.trim() } : { ingredient_id: item.ingredient_id }),
       ...read(),
-    });
-  });
+    }));
+  }
   let ignore;
   if (preview.unresolved.length) {
     panel.append(element("p", "以下内容需要手动处理："));

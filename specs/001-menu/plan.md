@@ -108,3 +108,14 @@ python3 -m venv .venv
 - 前端模拟验证用料重叠时仅展示原因，普通库存不足保留录入入口。任务与推荐偏好模拟、taste-skill 文案（0 FAIL、0 WARN）、JavaScript 语法及差异检查通过。
 - 独立验收通过。固定快照 SHA-256 为 `7219826689f2b7acd9580774c40bbc9980e57848d9daa66bc0ff1a278d678409`。在解包目录使用 Python 3.13.7，以 `PYTHONPATH=src:tests` 运行 `python -m unittest discover -s tests`，41/41。将 `/tmp/disjoint-recipes.QoQeyp` 追加到模块路径，运行 `python -m unittest acceptance_probe.Independent.test_conflicting_main_salt_and_successful_all_swap acceptance_probe.Independent.test_prompt_transmitted`，2/2。通过模拟 HTTP 验证去重规则进入模型请求，受控结果覆盖首次、定时、整换和单换失败后的菜单保留。
 - 待验证。尚未调用真实模型或部署到现用服务。
+
+## 库存识别预览名称修复计划
+
+- 在库存识别响应中为已匹配项补充独立展示名，H5 按 ID 区分已有和新增用料，兼容旧响应的本地名称查询。同步更新脚本版本。按 taste-skill 检查提示文案。
+- 接口及模拟 DOM 验证缓存缺项、别名、归档恢复、新旧混合、缺失名称及确认后重读，复跑库存测试、JS 语法与差异检查。
+
+### 库存识别预览名称验收记录
+
+- 通过。运行 `.venv/bin/python -m unittest discover -s tests -q`，41/41 通过，覆盖别名标准名、归档后预览、确认恢复原 ID 和库存重读。
+- 通过。运行 `node /tmp/menu-preview-name-check.cjs`，缓存缺项时预览显示番茄，新旧混合只编辑新名称，提交已有项使用原 ID。旧响应有缓存时显示缓存名，名称缺失时提示重新识别并隐藏确认操作。
+- 通过。JavaScript 语法、差异检查及 taste-skill 文案检查（0 FAIL、0 WARN）。真实浏览器与在线模型联调待验证。

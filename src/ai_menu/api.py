@@ -64,6 +64,8 @@ class Deletion(Input):
 
 
 class StockConfirmation(Input):
+    # Clients may replay the preview after removing unresolved items.
+    ingredient_names: dict[int, str] | None = Field(default=None, exclude=True)
     stock_version: Version
     items: list[StockInput] = Field(min_length=1, max_length=50)
 
@@ -140,6 +142,7 @@ class Unresolved(BaseModel):
 
 
 class Preview(BaseModel):
+    ingredient_names: dict[int, str]
     stock_version: int
     items: list[StockInput]
     unresolved: list[Unresolved]
