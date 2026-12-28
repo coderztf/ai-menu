@@ -51,8 +51,13 @@ async function api(path, body, day) {
     }
     if (day) headers["X-Menu-Date"] = day;
   }
-  const response = await fetch(apiBase + path, options);
-  const result = await response.json();
+  let response, result;
+  try {
+    response = await fetch(apiBase + path, options);
+    result = await response.json();
+  } catch {
+    throw new Error("CONNECTION_FAILED");
+  }
   if (response.status < 500 && response.status !== 202) retries.delete(fingerprint);
   if (!response.ok) {
     const error = new Error(result.error?.code || "REQUEST_FAILED");
@@ -63,6 +68,9 @@ async function api(path, body, day) {
 }
 
 const errors = {
+  CONNECTION_FAILED: "连接失败，请检查菜单服务后重试。",
+  PREFERENCE_CONFLICT: "家庭偏好已更新，请重新读取后再试。",
+  RETAINED_UNAVAILABLE: "要保留的菜已不符合当前条件，请换整套。",
   IDEMPOTENCY_KEY_UNAVAILABLE: "当前浏览器无法生成保存请求编号，请更新浏览器后重试。",
   IMAGE_AI_BUSY: "正在生成另一张食材图片，请稍后重试。",
   IMAGE_AI_UNAVAILABLE: "暂时无法生成食材图片，请稍后重试。",
@@ -134,6 +142,10 @@ async function run(action, trigger, { exclusive = true } = {}) {
         ? `模型服务返回 HTTP ${status}，请检查模型配置或稍后重试。`
         : reasons[reason];
       notice(detail || errors[error.message], true);
+      return;
+    }
+    if (error.details?.missing?.length) {
+      notice("暂时配不齐，看看家里有没有这些食材或调料：" + error.details.missing.join("、"), true);
       return;
     }
     notice(errors[error.message] || "操作未完成，请检查后台是否运行，然后重试。", true);
@@ -462,11 +474,61 @@ function renderPreview(preview) {
   get("preview").replaceChildren(panel);
 }
 
+let menuEpoch = 0;
+let localJobId;
+let retryMenu;
+let shoppingEnabled = false;
+
+function showMenuFailure(error, retry) {
+  const missing = error.details?.missing;
+  const detail = missing?.length ? "请核对" + missing.join("、") + "。" : "";
+  showTaskResult((errors[error.message] || "操作失败，请重试。") + detail, localJobId);
+  retryMenu = retry;
+  get("menu-retry").hidden = !retry;
+}
+
+async function menuOperation(label, success, request) {
+  const pending = get("menu-operation");
+  const controls = [...get("menu").querySelectorAll("button:enabled")];
+  menuEpoch++;
+  controls.forEach((node) => { node.disabled = true; });
+  retryMenu = null;
+  get("menu-retry").hidden = true;
+  get("menu-operation-label").textContent = label;
+  pending.hidden = false;
+  showTaskResult("");
+  if (taskProgressVisible()) get("task-progress").scrollIntoView({ block: "nearest" });
+  try {
+    const updated = await request();
+    menu = updated;
+    renderMenu();
+    const message = menu.status === "insufficient"
+      ? "已重新核对库存，仍凑不齐三道菜。" + (menu.diagnostics?.missing?.length
+        ? "请核对" + menu.diagnostics.missing.join("、") + "。" : "")
+      : menu.status === "cooked" ? "今天的菜已确认。" : success;
+    showTaskResult(message, localJobId);
+  } catch (error) {
+    const retryable = ["CONNECTION_FAILED", "WRITE_RETRY_EXHAUSTED", "MENU_JOB_IN_PROGRESS",
+      "REQUEST_FAILED", "MENU_JOB_FAILED"].includes(error.message);
+    showMenuFailure(error, retryable ? () => menuOperation(label, success, request) : null);
+    if (menu?.status === "not_generated") get("menu").textContent = "暂未生成今日菜单。";
+  } finally {
+    menuEpoch++;
+    localJobId = undefined;
+    pending.hidden = true;
+    controls.forEach((node) => { node.disabled = false; });
+    updateTaskProgressVisibility();
+  }
+}
+
+function generateMenu() {
+  const day = menu.menu_date;
+  return menuOperation("正在生成菜单…", "已生成新菜单。", () => api("/menus/today/generate", {}, day));
+}
+
 async function refreshMenu() {
   menu = await api("/menus/today");
-  if (menu.status === "not_generated") {
-    menu = await api("/menus/today/generate", {}, menu.menu_date);
-  }
+  if (menu.status === "not_generated") return generateMenu();
   renderMenu();
 }
 
@@ -488,8 +550,16 @@ async function replace(scope, slot) {
   const path = "/menus/today/replace";
   const body = { ...revision(), scope, slot };
   const day = menu.menu_date;
+  const one = scope === "one";
+  return menuOperation(one ? "正在换一道菜…" : "正在更换整套菜单…",
+    one ? "已换一道菜。" : "已更换整套菜单。", () => requestReplacement(path, body, day));
+}
+
+async function requestReplacement(path, body, day) {
   const fingerprint = JSON.stringify([path, day, JSON.stringify(body)]);
-  let job = await api(path, body, day);
+  const submitted = api(path, body, day);
+  localJobId = retries.get(fingerprint);
+  let job = await submitted;
   while (job.status === "queued" || job.status === "running") {
     await new Promise((resolve) => setTimeout(resolve, 1000));
     try {
@@ -505,9 +575,7 @@ async function replace(scope, slot) {
     error.details = job.error.details;
     throw error;
   }
-  menu = job.menu;
-  renderMenu();
-  showTaskResult(scope === "one" ? "已换一道菜。" : "已更换整套菜单。", job.job_id);
+  return job.menu;
 }
 
 let dishBlocklistRequest = 0;
@@ -555,16 +623,18 @@ function stopRecommendingButton(name) {
 function dishCard(dish) {
   const card = element("article", undefined, "dish-card");
   const heading = element("div", undefined, "dish-heading");
-  heading.append(element("h2", dish.name), element("p", `约 ${dish.minutes} 分钟`, "dish-time"));
+  heading.append(element("h2", dish.name + (dish.trial ? "（尝鲜）" : "")), element("p", `约 ${dish.minutes} 分钟`, "dish-time"));
   card.append(heading);
   const details = element("details");
   details.append(element("summary", "食材和做法"));
   const ingredients = element("ul");
-  for (const item of dish.ingredients) ingredients.append(element("li", `${item.name} ${item.amount_hint}`));
+  const ordered = [...dish.ingredients].sort((a, b) => Number(b.role === "main") - Number(a.role === "main"));
+  for (const item of ordered) ingredients.append(element("li", `${item.name} ${item.amount_hint}`));
   const steps = element("ol");
   for (const step of dish.instructions) steps.append(element("li", step));
   details.append(ingredients, steps);
-  if (dish.ingredients.length) card.append(ingredientStrip(dish.ingredients, 3));
+  const primary = ordered.filter((item) => item.role === "main");
+  if (ordered.length) card.append(ingredientStrip(primary.length ? primary : ordered, 3));
   card.append(details);
   const actions = element("div", undefined, "dish-actions");
   if (menu.status === "ready") {
@@ -577,6 +647,84 @@ function dishCard(dish) {
   return card;
 }
 
+function renderPreferences(prefs) {
+  shoppingEnabled = prefs.shopping;
+  if (get("buy-hint")) get("buy-hint").hidden = shoppingEnabled;
+  get("family-mode").textContent = prefs.shopping ? "允许补买 · 最多两种" : "只用现有";
+  const editor = get("family-editor");
+  const mode = select({ stock: "只用现有", shop: "允许补买，最多两种" }, prefs.shopping ? "shop" : "stock");
+  const pantry = element("div", undefined, "pantry-options");
+  const boxes = prefs.options.map((name) => {
+    const box = checkbox(prefs.pantry.includes(name));
+    pantry.append(field(name, box));
+    return [name, box];
+  });
+  const list = element("details");
+  list.append(element("summary", "调整常做和偶尔做的菜"));
+  const search = textInput();
+  search.placeholder = "输入菜名";
+  list.append(field("查找菜品", search));
+  const rows = element("div", undefined, "tier-list");
+  const choices = prefs.recipes.filter((r) => r.tier !== "想试").map((r) => {
+    const choice = select({ 常做: "常做", 偶尔做: "偶尔做" }, r.tier);
+    const row = field(r.name, choice);
+    rows.append(row);
+    return { r, row, choice };
+  });
+  search.addEventListener("input", () => {
+    for (const { r, row } of choices) row.hidden = !r.name.includes(search.value.trim());
+  });
+  list.append(rows);
+  const trials = prefs.recipes.filter((r) => r.tier === "想试").map((r) => r.name);
+  const save = button("保存偏好", async () => {
+    const updated = await api("/preferences", {
+      version: prefs.version, shopping: mode.value === "shop",
+      pantry: boxes.filter(([, box]) => box.checked).map(([name]) => name),
+      tiers: Object.fromEntries(choices.filter(({ r, choice }) => r.tier !== choice.value)
+        .map(({ r, choice }) => [r.number, choice.value])),
+    });
+    renderPreferences(updated);
+    get("family").open = false;
+    get("family").querySelector("summary").focus();
+    notice("偏好已保存，下次生成或换菜时生效。");
+  });
+  editor.replaceChildren(field("补买食材", mode), element("h2", "家里常备的调料"), pantry, list);
+  if (trials.length) editor.append(element("p", "想试的菜有" + trials.join("、") + "。", "muted"));
+  const actions = element("div", undefined, "actions");
+  actions.append(save, button("重新读取", loadPreferences, "secondary"));
+  editor.append(actions);
+}
+
+async function loadPreferences() {
+  renderPreferences(await api("/preferences"));
+}
+
+function renderFeedback(sheet) {
+  const dish = menu.dishes.find((d) => d.recipe_id === menu.pending_trial);
+  if (!dish) return;
+  const panel = element("div", undefined, "panel menu-actions");
+  panel.append(element("h2", dish.name + "，下次还做吗？"));
+  const actions = element("div", undefined, "actions");
+  for (const choice of ["常做", "偶尔做", "不喜欢", "跳过"]) {
+    actions.append(button(choice, async () => {
+      await api("/feedback", { day: menu.menu_date, recipe_id: dish.recipe_id, choice });
+      delete menu.pending_trial;
+      renderMenu();
+      notice(choice === "跳过" ? "已跳过评价。" : "已保存评价。");
+      await loadPreferences();
+      if (choice === "不喜欢") await loadDishBlocklist();
+    }, "secondary"));
+  }
+  panel.append(actions);
+  sheet.append(panel);
+}
+
+async function tryDish() {
+  const day = menu.menu_date;
+  const body = revision();
+  return menuOperation("正在搭配尝鲜菜…", "已换上尝鲜菜。", () => api("/menus/today/trial", body, day));
+}
+
 function renderMenu() {
   renderMenuStockNotice();
   const target = get("menu");
@@ -586,18 +734,19 @@ function renderMenu() {
   target.replaceChildren();
   if (menu.status === "insufficient") {
     const names = new Map(inventory.items.map((item) => [item.ingredient.id, item.ingredient.name]));
-    const missing = menu.diagnostics?.unavailable_ingredient_ids.map((id) => names.get(id)).filter(Boolean);
+    const missing = menu.diagnostics?.missing?.length ? menu.diagnostics.missing : menu.diagnostics?.unavailable_ingredient_ids.map((id) => names.get(id)).filter(Boolean);
     const panel = element("div", undefined, "panel");
-    if (menu.diagnostics?.reason === "overlapping_ingredients") {
-      panel.append(element("h2", "上次生成时找不到食材互不重复的三道菜"));
-      target.append(panel);
-      return;
-    }
-    panel.append(element("h2", "上次生成时库存凑不齐三道菜"),
-                 element("p", missing?.length ? "可补录：" + missing.join("、") : "可到食材库存补录食材。", "muted"));
+    panel.append(element("h2", "当前库存凑不齐三道菜"),
+      element("p", missing?.length ? "请核对食材或调料：" + missing.join("、") : "请补录食材或检查家庭偏好。", "muted"));
+    const hint = element("p", "愿意多买一两样？在「家庭偏好」选「允许补买」，保存后重新生成。", "muted");
+    hint.id = "buy-hint";
+    hint.hidden = shoppingEnabled;
+    panel.append(hint);
     const link = element("a", "录入库存");
     link.href = "#stock";
-    panel.append(link);
+    const actions = element("div", undefined, "actions");
+    actions.append(link, button("试一道", tryDish, "secondary"), button("重新生成", generateMenu));
+    panel.append(actions);
     target.append(panel);
     return;
   }
@@ -617,13 +766,14 @@ function renderMenu() {
   target.append(sheet);
   if (menu.status === "cooked") {
     sheet.append(element("p", "已确认今日做菜记录。", "panel menu-actions"));
+    renderFeedback(sheet);
     return;
   }
   const actions = element("div", undefined, "actions menu-actions");
   const record = button("记录做过的菜", () => renderCooking(record));
   record.setAttribute("aria-controls", "cooking-editor");
   record.setAttribute("aria-expanded", "false");
-  actions.append(button("换整套", () => replace("all"), "secondary"), record);
+  actions.append(button("换整套", () => replace("all"), "secondary"), button("试一道", tryDish, "secondary"), record);
   const cooking = element("div");
   cooking.id = "cooking-editor";
   sheet.append(actions, cooking);
@@ -775,7 +925,7 @@ function showTaskResult(message, jobId) {
 }
 
 function updateTaskProgressVisibility() {
-  const hasContent = get("task-progress-list").children.length > 0 ||
+  const hasContent = !get("menu-operation").hidden || get("task-progress-list").children.length > 0 ||
     !get("task-progress-result").hidden;
   get("task-progress").hidden = !hasContent || taskProgressCollapsed;
   const show = get("task-progress-show");
@@ -824,18 +974,19 @@ async function pollTaskProgress() {
     refreshError.hidden = true;
     const currentIds = new Set(tasks.map((task) => task.job_id));
     taskMenuRefreshPending ||= [...activeTaskIds].some((id) => !currentIds.has(id));
-    if (tasks.some(({ job_id }) => job_id !== completedReplacementId && !activeTaskIds.has(job_id))) {
-      showTaskResult("");
-    }
     activeTaskIds = currentIds;
-    renderTaskProgress(tasks.filter(({ job_id }) => job_id !== completedReplacementId));
+    renderTaskProgress(tasks.filter(({ job_id }) => job_id !== completedReplacementId && job_id !== localJobId));
     if (!currentIds.has(completedReplacementId)) completedReplacementId = undefined;
-    if (taskMenuRefreshPending && inventory) {
+    if (taskMenuRefreshPending && inventory && !busy) {
+      const epoch = menuEpoch;
       const updatedMenu = await api("/menus/today");
-      if (version !== taskViewVersion) return;
-      menu = updatedMenu;
-      renderMenu();
+      if (version !== taskViewVersion || epoch !== menuEpoch || busy) return;
       taskMenuRefreshPending = false;
+      if (!menu || updatedMenu.menu_date > menu.menu_date ||
+          (updatedMenu.menu_date === menu.menu_date && updatedMenu.revision > menu.revision)) {
+        menu = updatedMenu;
+        renderMenu();
+      }
     }
   } catch {
     if (!receivedStatus && refresh.disabled && version === taskViewVersion) refreshError.hidden = false;
@@ -964,11 +1115,27 @@ get("intake").addEventListener("submit", (event) => {
 get("manual-form").addEventListener("submit", (event) => event.preventDefault());
 get("more-history").addEventListener("click", (event) => run(() => loadHistory(true), event.currentTarget));
 
-run(async () => {
-  const images = await api("/ingredient-images").catch(() => ({ ids: [] }));
-  for (const id of images.ids) generatedImageIds.add(id);
-  inventory = await api("/inventory");
-  renderInventory();
-  await loadHistory();
-  await refreshMenu();
+get("menu-retry").addEventListener("click", (event) => {
+  if (retryMenu) void run(retryMenu, event.currentTarget);
 });
+
+async function initialize() {
+  get("menu-retry").hidden = true;
+  try {
+    const images = await api("/ingredient-images").catch(() => ({ ids: [] }));
+    for (const id of images.ids) generatedImageIds.add(id);
+    inventory = await api("/inventory");
+    renderInventory();
+    await loadHistory();
+    await loadPreferences().catch(() => {
+      get("family-editor").replaceChildren(button("重新读取偏好", loadPreferences));
+    });
+    showTaskResult("");
+    await refreshMenu();
+  } catch (error) {
+    get("menu").textContent = "暂时无法读取今日菜单。";
+    showMenuFailure(error, initialize);
+  }
+}
+
+run(initialize);

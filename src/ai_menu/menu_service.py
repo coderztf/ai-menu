@@ -9,6 +9,7 @@ import json
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
+from . import family_menu
 from .inventory_service import InventoryError, InventoryService, encode
 from .recipe_ai import (
     SEASONING_NAMES, RecipeAIError, has_valid_main_ingredients, recipe_name_key,
@@ -76,6 +77,15 @@ class MenuService(InventoryService):
                     supplemental_ingredients=supplements,
                     stale=row["status"] != "cooked" and row["stock_version"] != version,
                     diagnostics=json.loads(row["diagnostics"]) if row["diagnostics"] else None)
+        if row["status"] == "cooked" and family_menu.installed(conn):
+            pending = conn.execute("""
+                SELECT m.recipe_id FROM daily_menu_item m JOIN cooking_event c USING(menu_date)
+                WHERE m.menu_date=? AND json_extract(m.snapshot, '$.trial')=1
+                AND m.slot IN (SELECT value FROM json_each(c.cooked_slots))
+                AND NOT EXISTS (SELECT 1 FROM family_feedback WHERE menu_date=m.menu_date)
+            """, (day,)).fetchone()
+            if pending:
+                menu["pending_trial"] = pending[0]
         return menu
 
     def get_today(self):
@@ -183,6 +193,14 @@ class MenuService(InventoryService):
         diagnostics = None
         if selection is None:
             diagnostics = encode(self._diagnostics(catalog, snapshots, stock))
+        self._save_menu(conn, day, selection, snapshots, supplements, diagnostics)
+        selected_ids = {recipe.id for recipe in selection or ()}
+        unused = [(recipe_id,) for recipe_id in generated_ids if recipe_id not in selected_ids]
+        conn.executemany("DELETE FROM recipe_ingredient WHERE recipe_id=?", unused)
+        conn.executemany("DELETE FROM recipe WHERE id=?", unused)
+        return self._menu(conn, day)
+
+    def _save_menu(self, conn, day, selection, snapshots, supplements, diagnostics):
         conn.execute("""
             INSERT INTO daily_menu(menu_date, stock_version, status, diagnostics) VALUES (?,?,?,?)
             ON CONFLICT(menu_date) DO UPDATE SET revision=revision+1,
@@ -201,11 +219,24 @@ class MenuService(InventoryService):
                 INSERT INTO daily_menu_item(menu_date,slot,recipe_id,snapshot) VALUES (?,?,?,?)
             """, ((day, slot, recipe.id, encode(dict(snapshots[recipe.id], slot=slot)))
                   for slot, recipe in enumerate(selection, 1)))
-        selected_ids = {recipe.id for recipe in selection or ()}
-        unused = [(recipe_id,) for recipe_id in generated_ids if recipe_id not in selected_ids]
-        conn.executemany("DELETE FROM recipe_ingredient WHERE recipe_id=?", unused)
-        conn.executemany("DELETE FROM recipe WHERE id=?", unused)
-        return self._menu(conn, day)
+
+    def get_preferences(self):
+        with self.transaction() as conn:
+            return family_menu.preferences(conn)
+
+    def write_preferences(self, operation, key, data):
+        digest = sha256(encode(data).encode()).digest()
+        with self.transaction(write=True) as conn:
+            old = conn.execute("SELECT * FROM write_request WHERE request_key=?", (str(key),)).fetchone()
+            if old:
+                if old["operation"] != operation or old["payload_hash"] != digest:
+                    raise InventoryError("IDEMPOTENCY_KEY_REUSED")
+                return json.loads(old["response_json"])
+            update = family_menu.feedback if operation == "feedback" else family_menu.change_preferences
+            result = update(conn, data)
+            conn.execute("INSERT INTO write_request(request_key,operation,payload_hash,http_status,response_json) "
+                         "VALUES (?,?,?,200,?)", (str(key), operation, digest, encode(result)))
+            return result
 
     @staticmethod
     def _save_candidates(conn, candidates):
@@ -301,7 +332,11 @@ class MenuService(InventoryService):
         confirmed = conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')").fetchone()[0]
         cooking = dict(menu_date=day, menu_revision=menu["revision"], cooked_slots=slots,
                        confirmed_at=confirmed)
-        return dict(menu=self._menu(conn, day), cooking=cooking, stock_version=self._version(conn)), changes
+        cooked = self._menu(conn, day)
+        for dish in cooked["dishes"]:
+            if dish["slot"] in slots and dish.get("trial"):
+                cooked["pending_trial"] = dish["recipe_id"]
+        return dict(menu=cooked, cooking=cooking, stock_version=self._version(conn)), changes
 
     def _prepare_write(self, conn, action, day, request_key, payload, operation, digest):
         saved = conn.execute("SELECT * FROM write_request WHERE request_key=?", (request_key,)).fetchone()
@@ -315,7 +350,7 @@ class MenuService(InventoryService):
         if action != "generate":
             if menu["status"] == "cooked":
                 raise InventoryError("MENU_ALREADY_COOKED")
-            if menu["status"] != "ready":
+            if menu["status"] != "ready" and not (action == "trial" and menu["status"] == "insufficient"):
                 raise InventoryError("MENU_NOT_READY")
             if payload["revision"] != menu["revision"]:
                 raise InventoryError("MENU_REVISION_CONFLICT", revision=menu["revision"])
@@ -324,7 +359,7 @@ class MenuService(InventoryService):
 
         if action == "replace" and payload.get("slot") is not None:
             retained = [dish for dish in menu["dishes"] if dish["slot"] != payload["slot"]]
-            if not ingredients_are_disjoint(
+            if not family_menu.installed(conn) and not ingredients_are_disjoint(
                 {item["ingredient_id"] for item in dish["ingredients"]} for dish in retained
             ):
                 raise InventoryError("OVERLAPPING_RETAINED_INGREDIENTS")
@@ -364,7 +399,11 @@ class MenuService(InventoryService):
         generated = None
         supplements = []
         basis_version = None
-        if callable(getattr(self.generator, "generate", None)) and action in ("generate", "replace"):
+        with self.transaction() as conn:
+            family = family_menu.installed(conn)
+        if not family and action == "trial":
+            raise InventoryError("MENU_NOT_READY")
+        if not family and callable(getattr(self.generator, "generate", None)) and action in ("generate", "replace"):
             with self.transaction() as conn:
                 menu, replay = self._prepare_write(conn, *args)
                 if replay is not None:
@@ -452,8 +491,14 @@ class MenuService(InventoryService):
             changes = []
             if action == "confirm-cooked":
                 result, changes = self._cook(conn, menu, payload)
-            elif unchanged:
+            elif unchanged and not (family and menu["status"] == "insufficient"):
                 result = menu
+            elif family:
+                selection, supplements, diagnostics = family_menu.select(
+                    conn, menu, action, payload, self._blocked_dishes(conn), self._recipes_without_valid_main(conn))
+                self._save_menu(conn, day, selection, {d.id: d.snapshot for d in selection},
+                                supplements, encode(diagnostics) if diagnostics else None)
+                result = self._menu(conn, day)
             else:
                 if self.require_model and generated is None:
                     raise self._recipe_error(action, "not_configured")

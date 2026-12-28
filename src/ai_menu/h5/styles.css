@@ -243,7 +243,7 @@ ul, ol { padding-inline-start: 1.4em; }
 /* Shared layout for the menu, inventory, and history views. */
 .wrap { width: min(100% - 40px, 1040px); }
 .masthead { min-height: 76px; }
-.brand { font-size: 1.15rem; }
+.brand { font-size: 1.15rem; display: inline-flex; align-items: center; min-height: 44px; }
 #main-nav a { min-height: 44px; }
 main { padding-block: clamp(20px, 4vw, 54px) 48px; }
 .heading {
@@ -427,3 +427,23 @@ button:not(:disabled):active { transform: translateY(1px); }
 @media (max-width: 480px) {
   .history-entry { grid-template-columns: minmax(0, 1fr); }
 }
+
+#family { margin: 0 0 16px; padding-block: 6px; }
+#family summary { line-height: 44px; cursor: pointer; font-weight: 600; }
+#family-mode { margin-inline-start: 10px; font-size: .9rem; font-weight: 400; }
+#family-editor { padding-block: 8px 14px; }
+#family-editor h2 { margin: 18px 0 6px; font-size: 1rem; }
+.pantry-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px,1fr)); gap: 4px 12px; }
+#family .pantry-options label, #family .tier-list label:not([hidden]) {
+  min-height: 44px; display: flex; align-items: center; justify-content: space-between; margin: 0;
+}
+#family label[hidden] { display: none; }
+#family input[type=checkbox] { width: 20px; height: 20px; accent-color: var(--accent); }
+.tier-list { max-height: 35vh; overflow: auto; padding: 4px; }
+#family .tier-list select { width: 108px; margin: 4px 0; }
+#family-editor details { border-block: 1px solid var(--line); margin-top: 12px; }
+#family :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#family button, .menu-actions button, #menu .panel button { min-height: 44px; }
+#menu-retry { min-height: 44px; margin-top: 10px; }
+#menu-operation-label { font-weight: 650; color: #185940; }
+#task-progress { scroll-margin-block: 12px; }
