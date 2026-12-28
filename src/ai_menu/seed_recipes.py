@@ -40,6 +40,9 @@ RECIPES = (
 
 def seed(database):
     with InventoryService(database).transaction(write=True) as conn:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name='family_recipe'").fetchone():
+            from .family_catalog import install
+            return install(conn)
         ids = dict(conn.execute("SELECT code,id FROM ingredient"))
         for code, name, minutes, steps, ingredients in RECIPES:
             row = conn.execute("""

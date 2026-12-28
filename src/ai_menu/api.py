@@ -38,6 +38,19 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class PreferencesInput(Input):
+    version: Version
+    shopping: bool = Field(strict=True)
+    pantry: list[str]
+    tiers: dict[int, Literal["常做", "偶尔做"]] = Field(default_factory=dict)
+
+
+class FeedbackInput(Input):
+    day: date
+    recipe_id: Positive
+    choice: Literal["常做", "偶尔做", "不喜欢", "跳过"]
+
+
 class DishBlockInput(Input):
     name: str = Field(min_length=1, max_length=100)
     blocked: bool = Field(strict=True)
@@ -149,6 +162,7 @@ class Preview(BaseModel):
 
 
 class DishIngredient(BaseModel):
+    role: str | None = None
     ingredient_id: int
     name: str
     stock_policy: str
@@ -156,6 +170,7 @@ class DishIngredient(BaseModel):
 
 
 class Dish(BaseModel):
+    trial: bool = False
     slot: int
     recipe_id: int
     name: str
@@ -172,11 +187,13 @@ class SupplementalIngredient(BaseModel):
 
 
 class Diagnostics(BaseModel):
+    missing: list[str] = Field(default_factory=list)
     reason: Literal["no_feasible_menu", "overlapping_ingredients"]
     unavailable_ingredient_ids: list[int]
 
 
 class Menu(BaseModel):
+    pending_trial: int | None = None
     menu_date: date
     status: Literal["not_generated", "ready", "insufficient", "cooked"]
     revision: int | None
@@ -416,11 +433,27 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
     def change_dish_blocklist(body: DishBlockInput):
         return service.set_dish_blocked(body.name, body.blocked)
 
-    @router.get("/api/v1/menus/today", response_model=Menu)
+    @router.get("/api/v1/preferences")
+    def preferences():
+        return service.get_preferences()
+
+    @router.post("/api/v1/preferences")
+    def save_preferences(body: PreferencesInput, key: Key):
+        return service.write_preferences("preferences", key, body.model_dump(mode="json"))
+
+    @router.post("/api/v1/feedback")
+    def rate(body: FeedbackInput, key: Key):
+        return service.write_preferences("feedback", key, body.model_dump(mode="json"))
+
+    @router.post("/api/v1/menus/today/trial", response_model=Menu, response_model_exclude_unset=True)
+    def trial(body: MenuRevision, day: MenuDate, key: Key):
+        return service.write_menu("trial", day.isoformat(), key, body.model_dump())
+
+    @router.get("/api/v1/menus/today", response_model=Menu, response_model_exclude_unset=True)
     def menu():
         return service.get_today()
 
-    @router.post("/api/v1/menus/today/generate", response_model=Menu)
+    @router.post("/api/v1/menus/today/generate", response_model=Menu, response_model_exclude_unset=True)
     def generate(body: Input, day: MenuDate, key: Key):
         return service.write_menu("generate", day.isoformat(), key, {})
 
@@ -464,14 +497,14 @@ def create_app(database, clock=today, *, schedule=False, recipe_generator=None, 
             return error_response(404, "MENU_JOB_NOT_FOUND", {})
         return existing[1]
 
-    @router.post("/api/v1/menus/today/confirm-cooked", response_model=CookResult)
+    @router.post("/api/v1/menus/today/confirm-cooked", response_model=CookResult, response_model_exclude_unset=True)
     def confirm_cooked(body: CookConfirmation, day: MenuDate, key: Key):
         payload = body.model_dump(exclude_none=True)
         payload["cooked_slots"].sort()
         payload["remaining"].sort(key=lambda row: row["ingredient_id"])
         return service.write_menu("confirm-cooked", day.isoformat(), key, payload)
 
-    @router.get("/api/v1/cooking-history", response_model=History)
+    @router.get("/api/v1/cooking-history", response_model=History, response_model_exclude_unset=True)
     def history(before: date | None = None, limit: Annotated[int, Query(ge=1, le=50)] = 20):
         return service.history(before.isoformat() if before else None, limit)
 

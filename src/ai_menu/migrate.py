@@ -78,6 +78,9 @@ def migrate(database, *, skip_if_current=False):
                             statement = ""
                     if statement.strip():
                         raise RuntimeError("Incomplete migration SQL")
+                    if path.name == "0009_family_menu.sql":
+                        from .family_catalog import install
+                        install(conn)
                     conn.execute("INSERT INTO schema_migration VALUES (?,?)", (path.name, checksum))
                 conn.commit()
             except BaseException:
