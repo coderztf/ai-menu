@@ -155,6 +155,13 @@ async function run(action, trigger, { exclusive = true } = {}) {
   }
 }
 
+function localButton(text, action, className) {
+  const node = element("button", text, className);
+  node.type = "button";
+  node.addEventListener("click", action);
+  return node;
+}
+
 function button(text, action, className, options) {
   const node = element("button", text, className);
   node.type = "button";
@@ -233,20 +240,16 @@ function ingredientThumbnail(item) {
     photo.alt = "";
     photo.loading = "lazy";
     photo.src = `${apiBase}/ingredient-images/${id}`;
-    const fallback = ingredientIcon(item.food_group);
+    const fallback = item.name.slice(0, 3);
     photo.addEventListener("error", () => { thumbnail.textContent = fallback; }, { once: true });
     thumbnail.append(photo);
   } else if (photoIndex !== undefined) {
     thumbnail.classList.add("stock-photo");
     thumbnail.style.backgroundPosition = `${(photoIndex % 3) * 50}% ${Math.floor(photoIndex / 3) * 50}%`;
   } else {
-    thumbnail.textContent = ingredientIcon(item.food_group);
+    thumbnail.textContent = item.name.slice(0, 3);
   }
   return thumbnail;
-}
-
-function ingredientIcon(group) {
-  return ({ plant: "🥬", meat: "🍖", egg: "🥚" })[group] || "🧺";
 }
 
 function ingredientStrip(items, limit) {
@@ -366,7 +369,9 @@ function renderStockCards() {
     }, "delete-action");
     deleteButton.setAttribute("aria-label", `删除${item.ingredient.name}`);
     deleteButton.title = `删除${item.ingredient.name}`;
-    row.append(thumbnail, details, deleteButton);
+    const edit = localButton("调整", () => openManual(item.ingredient.id), "text-action");
+    edit.setAttribute("aria-label", `调整${item.ingredient.name}`);
+    row.append(thumbnail, details, edit, deleteButton);
     list.append(row);
   }
   get("stock-count").textContent = `共 ${matches.length} 项食材`;
@@ -379,14 +384,28 @@ function resetStockFilter() {
   if (inventory) renderStockCards();
 }
 
+function openManual(id) {
+  const manual = get("manual");
+  manual.open = true;
+  const choice = manual.querySelector("select");
+  if (choice && id != null) {
+    choice.value = String(id);
+    choice.dispatchEvent(new Event("change"));
+  }
+  (choice || manual.querySelector("summary")).focus();
+  manual.scrollIntoView({ block: "start" });
+}
+
+get("open-manual").addEventListener("click", () => openManual());
+
 function renderInventory() {
   renderStockCards();
   const form = get("manual-form");
   form.replaceChildren();
-  if (!inventory.items.length) return;
+
   const choice = select(Object.fromEntries(inventory.items.map(
     (item) => [item.ingredient.id, item.ingredient.name],
-  ).concat([["new", "新增食材…"]])), inventory.items[0].ingredient.id);
+  ).concat([["new", "新增食材…"]])), inventory.items[0]?.ingredient.id ?? "new");
   const editor = element("div");
   let read;
   function choose() {
@@ -429,7 +448,7 @@ function renderPreview(preview) {
       : preview.ingredient_names?.[item.ingredient_id] || names.get(item.ingredient_id);
     if (!name?.trim()) {
       panel.append(element("p", "有食材名称无法读取，请重新识别后再确认。", "error"));
-      get("preview").replaceChildren(panel);
+      displayPreview(panel);
       return;
     }
     const row = element("fieldset");
@@ -471,6 +490,14 @@ function renderPreview(preview) {
     }
     panel.append(save);
   }
+  displayPreview(panel);
+}
+
+function displayPreview(panel) {
+  panel.append(localButton("返回修改", () => {
+    get("preview").replaceChildren();
+    get("stock-text").focus();
+  }, "secondary"));
   get("preview").replaceChildren(panel);
 }
 
@@ -620,30 +647,50 @@ function stopRecommendingButton(name) {
   return control;
 }
 
+function dishLabel(dish) {
+  return dish.name + (dish.trial ? "（尝鲜）" : "");
+}
+
 function dishCard(dish) {
   const card = element("article", undefined, "dish-card");
   const heading = element("div", undefined, "dish-heading");
-  heading.append(element("h2", dish.name + (dish.trial ? "（尝鲜）" : "")), element("p", `约 ${dish.minutes} 分钟`, "dish-time"));
-  card.append(heading);
-  const details = element("details");
-  details.append(element("summary", "食材和做法"));
-  const ingredients = element("ul");
+  heading.append(element("h2", dishLabel(dish)), element("p", `约 ${dish.minutes} 分钟`, "dish-time"));
   const ordered = [...dish.ingredients].sort((a, b) => Number(b.role === "main") - Number(a.role === "main"));
+  const main = ordered.filter(item => item.role === "main");
+  const candidates = main.length ? main : ordered;
+  const cover = candidates.find(item => generatedImageIds.has(item.ingredient_id) || stockPhotos.has(item.name))
+    ?? candidates[0];
+  if (cover) card.append(ingredientThumbnail(cover));
+  card.append(heading);
+
+  const details = element("div", undefined, "recipe");
+  details.id = `recipe-${dish.slot}`;
+  details.hidden = true;
+  const ingredients = element("ul");
   for (const item of ordered) ingredients.append(element("li", `${item.name} ${item.amount_hint}`));
   const steps = element("ol");
   for (const step of dish.instructions) steps.append(element("li", step));
   details.append(ingredients, steps);
-  const primary = ordered.filter((item) => item.role === "main");
-  if (ordered.length) card.append(ingredientStrip(primary.length ? primary : ordered, 3));
-  card.append(details);
+  const expand = localButton("食材和做法", () => {
+    details.hidden = !details.hidden;
+    expand.setAttribute("aria-expanded", String(!details.hidden));
+    expand.textContent = details.hidden ? "食材和做法" : "收起做法";
+  }, "text-action");
+  expand.setAttribute("aria-controls", details.id);
+  expand.setAttribute("aria-expanded", "false");
   const actions = element("div", undefined, "dish-actions");
+  actions.append(expand);
   if (menu.status === "ready") {
-    const replaceDish = button("换这道", () => replace("one", dish.slot), "secondary");
+    const replaceDish = button("换这道", () => replace("one", dish.slot), "text-action");
     replaceDish.setAttribute("aria-label", `换掉「${dish.name}」`);
     actions.append(replaceDish);
   }
-  actions.append(stopRecommendingButton(dish.name));
-  card.append(actions);
+  const more = element("details", undefined, "dish-more");
+  const summary = element("summary", "更多");
+  summary.setAttribute("aria-label", `${dish.name}的更多操作`);
+  more.append(summary, stopRecommendingButton(dish.name));
+  actions.append(more);
+  card.append(actions, details);
   return card;
 }
 
@@ -660,6 +707,7 @@ function renderPreferences(prefs) {
     return [name, box];
   });
   const list = element("details");
+  list.open = true;
   list.append(element("summary", "调整常做和偶尔做的菜"));
   const search = textInput();
   search.placeholder = "输入菜名";
@@ -729,7 +777,9 @@ function renderMenu() {
   renderMenuStockNotice();
   const target = get("menu");
   const date = get("menu-date");
-  date.textContent = menu.menu_date;
+  date.textContent = new Intl.DateTimeFormat("zh-CN", {
+    month: "long", day: "numeric", weekday: "short", timeZone: "Asia/Shanghai",
+  }).format(new Date(menu.menu_date));
   date.dateTime = menu.menu_date;
   target.replaceChildren();
   if (menu.status === "insufficient") {
@@ -754,7 +804,7 @@ function renderMenu() {
   const sheet = element("div", undefined, "menu-sheet app-frame");
   if (menu.supplemental_ingredients?.length) {
     const panel = element("div", undefined, "panel supplement-panel");
-    panel.append(element("h2", "建议补充食材"), element(
+    panel.append(element("h2", "需补买"), element(
       "p", menu.supplemental_ingredients.map((item) => `${item.name} ${item.amount_hint}`).join("、"), "muted",
     ));
     sheet.append(panel);
@@ -770,7 +820,7 @@ function renderMenu() {
     return;
   }
   const actions = element("div", undefined, "actions menu-actions");
-  const record = button("记录做过的菜", () => renderCooking(record));
+  const record = localButton("记录做过的菜", () => renderCooking(record));
   record.setAttribute("aria-controls", "cooking-editor");
   record.setAttribute("aria-expanded", "false");
   actions.append(button("换整套", () => replace("all"), "secondary"), button("试一道", tryDish, "secondary"), record);
@@ -782,10 +832,10 @@ function renderMenu() {
 function renderCooking(trigger) {
   const container = get("cooking-editor");
   const panel = element("div", undefined, "panel");
-  panel.append(element("h2", "选择实际做过的菜"));
+  panel.append(element("h2", "记录做过的菜"), element("p", "实际做了哪些菜？", "muted"));
   const checks = menu.dishes.map((dish) => {
     const check = checkbox();
-    panel.append(field(dish.name + " ", check));
+    panel.append(field(dishLabel(dish) + " ", check));
     return [dish, check];
   });
   const remaining = element("div");
@@ -847,7 +897,7 @@ function renderCooking(trigger) {
   for (const [, check] of checks) check.addEventListener("change", update);
   update();
   const actions = element("div", undefined, "actions");
-  actions.append(save, button("取消", () => {
+  actions.append(save, localButton("取消", () => {
     container.replaceChildren();
     trigger.setAttribute("aria-expanded", "false");
     trigger.focus();
@@ -855,6 +905,7 @@ function renderCooking(trigger) {
   panel.append(remaining, actions);
   container.replaceChildren(panel);
   trigger.setAttribute("aria-expanded", "true");
+  panel.scrollIntoView({ block: "start" });
   const firstCheck = checks[0]?.[1];
   if (firstCheck) firstCheck.focus();
   else panel.scrollIntoView({ block: "nearest" });
@@ -877,7 +928,11 @@ async function loadHistory(append = false) {
   const history = await api("/cooking-history" + (append ? "?before=" + encodeURIComponent(historyCursor) : ""));
   const target = get("history-list");
   if (!append) target.replaceChildren();
-  if (!append && !history.items.length) target.append(element("p", "还没有做菜记录。", "muted"));
+  if (!append && !history.items.length) {
+    const link = element("a", "查看今日菜单");
+    link.href = "#today";
+    target.append(element("p", "还没有做菜记录。", "muted"), link);
+  }
   for (const entry of history.items) {
     const row = element("article", undefined, "card history-entry");
     const date = element("time", entry.cooking.menu_date);
@@ -1097,6 +1152,7 @@ get("intake").addEventListener("submit", (event) => {
     label.hidden = true;
     loading.hidden = false;
     previewLoading.hidden = false;
+    preview.replaceChildren();
     preview.hidden = true;
     preview.setAttribute("aria-busy", "true");
     const minimumLoading = new Promise((resolve) => setTimeout(resolve, 350));
@@ -1109,6 +1165,11 @@ get("intake").addEventListener("submit", (event) => {
       previewLoading.hidden = true;
       preview.hidden = false;
       preview.removeAttribute("aria-busy");
+      if (preview.firstChild && !get("stock").hidden) {
+        preview.tabIndex = -1;
+        preview.focus();
+        preview.scrollIntoView({ block: "start" });
+      }
     }
   }, get("intake-submit"));
 });

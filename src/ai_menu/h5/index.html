@@ -2,13 +2,13 @@
 <html lang="zh-CN" data-type="software">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="page-type" content="software">
   <meta name="site-kind" content="software">
   <meta name="description" content="查看今日菜单、食材库存和做菜历史。">
   <title>家庭菜单</title>
-  <link rel="stylesheet" href="./h5/styles.css?v=progress-20261225">
-  <script type="module" src="./h5/app.js?v=progress-20261225"></script>
+  <link rel="stylesheet" href="./h5/styles.css?v=top-inset-20261229">
+  <script type="module" src="./h5/app.js?v=kitchen-20261228"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -16,23 +16,24 @@
     <div class="wrap masthead">
       <a class="brand" href="#today">家庭菜单</a>
       <nav id="main-nav" aria-label="主导航">
-        <a href="#today" aria-current="page">今日菜单</a>
-        <a href="#stock">食材库存</a>
-        <a href="#history">做菜历史</a>
+        <a href="#today" aria-current="page"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 3l18 18M3 7l4 4 4-4-4-4M3 21l7-7m4-4 7-7q1 6-5 9"/></svg>今日菜单</a>
+        <a href="#stock"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 3h14v18H5zM5 10h14M9 6v1m0 6v3"/></svg>食材库存</a>
+        <a href="#history"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-7L3 8m0-5v5h5m4-1v6l4 2"/></svg>做菜历史</a>
       </nav>
     </div>
   </header>
   <main id="main-content" class="wrap" tabindex="-1">
     <p id="notice" role="status" aria-live="polite" hidden></p>
     <section id="today" aria-labelledby="today-title">
-      <div class="heading today-heading" data-enter>
-        <div><time id="menu-date" class="muted"></time><h1 id="today-title" tabindex="-1">今天吃什么</h1></div>
-        <span class="servings">3 人份</span>
+      <div class="today-heading" data-enter>
+        <div class="date-line"><time id="menu-date"></time> · 3 人份</div>
+        <details id="family">
+          <summary><span>家庭偏好</span></summary>
+          <div id="family-editor"></div>
+        </details>
+        <h1 id="today-title" tabindex="-1">今天吃什么</h1>
+        <span id="family-mode" class="muted"></span>
       </div>
-      <details id="family" class="panel">
-        <summary>家庭偏好 <span id="family-mode" class="muted"></span></summary>
-        <div id="family-editor"></div>
-      </details>
       <button id="task-progress-show" class="secondary" type="button" aria-controls="task-progress" hidden>显示后台任务</button>
       <div id="task-progress" class="card task-progress" hidden>
         <div class="task-progress-heading">
@@ -53,10 +54,10 @@
         </div>
       </div>
       <p id="menu-stock-notice" class="card" role="status" hidden>库存已更新，当前菜单基于更新前的库存。</p>
-      <div id="menu" aria-live="polite">正在读取菜单…</div>
+      <div id="menu" aria-live="polite"><span class="loading">正在读取菜单…</span></div>
     </section>
     <section id="stock" aria-labelledby="stock-title" hidden>
-      <div class="heading"><h1 id="stock-title" tabindex="-1">食材库存</h1></div>
+      <div class="heading" data-enter><h1 id="stock-title" tabindex="-1">食材库存</h1><button id="open-manual" class="text-action" type="button" aria-controls="manual">手动调整</button></div>
       <button id="image-progress-show" class="secondary" type="button" aria-controls="image-progress" hidden>显示食材图片生成</button>
       <div id="image-progress" class="card task-progress" hidden>
         <div class="task-progress-heading">
@@ -89,17 +90,17 @@
           </div>
         </div>
         <section class="stock-tools" aria-labelledby="stock-tools-title">
-          <h2 id="stock-tools-title">更新库存</h2>
+          <h2 id="stock-tools-title" class="visually-hidden">更新库存</h2>
           <form id="intake">
             <label for="stock-text">一句话录入</label>
             <textarea id="stock-text" required maxlength="500" rows="2" placeholder="例如：番茄很多，买了西兰花，没有牛肉"></textarea>
             <button id="intake-submit" type="submit">
               <span id="intake-label">预览录入</span>
-              <span id="intake-loading" hidden><span class="spinner" aria-hidden="true"></span>正在识别库存…</span>
+              <span id="intake-loading" hidden>正在识别库存…</span>
             </button>
           </form>
           <div id="preview-status" class="panel" role="status">
-            <span id="preview-loading" hidden><span class="spinner" aria-hidden="true"></span>正在识别库存…</span>
+            <span id="preview-loading" hidden>正在识别库存…</span>
           </div>
           <div id="preview"></div>
           <details id="manual">
@@ -116,7 +117,7 @@
       </div>
     </section>
     <section id="history" aria-labelledby="history-title" hidden>
-      <div class="heading"><h1 id="history-title">做菜历史</h1></div>
+      <div class="heading" data-enter><h1 id="history-title" tabindex="-1">做菜历史</h1></div>
       <details id="dish-blocklist" class="card">
         <summary>不爱吃的菜</summary>
         <p id="dish-blocklist-status" role="status"></p>
